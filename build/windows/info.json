@@ -1,8 +1,8 @@
 {
-  "fixed": {"file_version": "0.12.1", "product_version": "0.12.1"},
+  "fixed": {"file_version": "0.12.2", "product_version": "0.12.2"},
   "info": {
     "0409": {
-      "FileVersion": "0.12.1", "ProductVersion": "0.12.1",
+      "FileVersion": "0.12.2", "ProductVersion": "0.12.2",
       "CompanyName": "linvva", "FileDescription": "CF Node Bench",
       "ProductName": "CF Node Bench"
     }

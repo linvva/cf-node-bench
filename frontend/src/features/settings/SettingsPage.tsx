@@ -75,7 +75,7 @@ export function SettingsPage() {
           <Field label={`${httpLabel} 并发`} value={form.httpConcurrency} min={1} max={64} onChange={(value) => number("httpConcurrency", value)} />
           <Field label="带宽并发" value={form.bandwidthConcurrency} min={1} max={10} onChange={(value) => number("bandwidthConcurrency", value)} />
         </SettingsSection>
-        <SettingsSection title="候选批量" description="完整筛选按批补充下载候选。快速筛选按批做 HTTP 测试，达标后停止取下一批。">
+        <SettingsSection title="候选批量" description="带宽测速按批补充候选，达到新节点目标后停止安排下载。">
           <Field label="HTTP 候选批量" value={form.httpCandidateCount} min={1} max={5000} onChange={(value) => number("httpCandidateCount", value)} />
         </SettingsSection>
         <SettingsSection title="超时与数据源" description="数据源失败会按固定短间隔重试，取消任务会立即中断等待。">

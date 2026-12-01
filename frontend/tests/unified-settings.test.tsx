@@ -66,7 +66,7 @@ describe("shared publication and H3 requirement",()=>{
     vi.spyOn(bridge,"saveSettings").mockImplementationOnce(async value=>{await delayed.promise;await save(value);});
     fireEvent.click(screen.getByRole("tab",{name:"H3"}));
     expect(screen.getByRole("button",{name:/开始测速/})).toBeDisabled();
-    expect(screen.getByRole("button",{name:"选择测速起点"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"阶段重测"})).toBeDisabled();
     delayed.resolve();
     await waitFor(()=>expect(screen.getByRole("button",{name:/开始测速/})).toBeEnabled());
     expect(screen.getByRole("tab",{name:"H3"})).toHaveAttribute("aria-selected","true");

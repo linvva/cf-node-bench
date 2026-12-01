@@ -25,7 +25,6 @@ export function RunWorkspace(){
   const activeSources=sources.filter(source=>source.enabled).length;
   const savingH3=useAppStore(state=>state.savingMode);
   const preparingLocal=useAppStore(state=>state.preparingLocal);
-  const quick=useAppStore(state=>state.quickSelection);
   const [savingRetention,setSavingRetention]=useState(false);
   const controlsBusy=running||cancelling||preparingLocal||savingH3||savingRetention;
   const continuation=resume.continueBandwidth;
@@ -59,44 +58,45 @@ export function RunWorkspace(){
   };
   return <div className="page" data-testid="run-page">
     <header className="page-header"><div><h1>测速工作台</h1></div></header>
-    <section className="panel run-controls" aria-label="开始测速">
+    <section className="panel run-controls" aria-label="测速控制">
       <div className="run-options">
-        <ProtocolTabs label="测速模式" value={settings.requireH3?"h3":"tcp_https"} disabled={controlsBusy} onChange={mode=>void setRequireH3(mode==="h3")}/>
-        <label className="run-strategy">筛选策略
-          <select value={quick?"quick":"complete"} disabled={controlsBusy} onChange={event=>actions.setQuickSelection(event.target.value==="quick")}>
-            <option value="complete">完整筛选</option><option value="quick">快速筛选</option>
-          </select>
-        </label>
-        <Switch className="retention-switch" aria-label="上轮节点复测" isSelected={settings.retainPreviousResults} isDisabled={controlsBusy} onChange={value=>void toggleRetention(value)}><Switch.Content><Switch.Control><Switch.Thumb/></Switch.Control><span>上轮节点复测</span></Switch.Content></Switch>
+        <div className="run-protocol">
+          <span>测速协议</span>
+          <ProtocolTabs label="测速模式" value={settings.requireH3?"h3":"tcp_https"} disabled={controlsBusy} onChange={mode=>void setRequireH3(mode==="h3")}/>
+        </div>
+        <Switch className="retention-switch" aria-label="上轮节点复测" isSelected={settings.retainPreviousResults} isDisabled={controlsBusy} onChange={value=>void toggleRetention(value)}>
+          <Switch.Content><Switch.Control><Switch.Thumb/></Switch.Control><span>上轮节点复测</span></Switch.Content>
+        </Switch>
       </div>
-      <p className="run-control-note">{quick?"按连接表现分批做 HTTP 与带宽测试，达到新节点目标后结束。":"验证所有连接合格节点的 HTTP 表现，再按表现安排带宽测试。"}</p>
-      <div className="page-actions run-control-actions">
-        {running?<>
-          {inBandwidth&&runId&&<Button variant="primary" isDisabled={cancelling} onPress={()=>void stop(runId,"pause")}><Pause size={16}/>暂停测速</Button>}
-          <Button variant="danger-soft" isDisabled={preparingLocal||cancelling||!runId} onPress={chooseCancel}><CircleStop size={16}/>取消测速</Button>
-        </>:<>
-          {continuation&&<Button variant={canContinue?"primary":"secondary"} isDisabled={controlsBusy||!canContinue} onPress={()=>chooseResume(continuation,true)}><Play size={16}/>继续测速</Button>}
-          <div className="run-start-actions">
-            <Button variant={canContinue?"secondary":"primary"} isDisabled={controlsBusy} onPress={()=>void run({startStage:"source",allowStaleCheckpoint:false})}><Play size={16}/>{canContinue?"开始新测速":"开始测速"}</Button>
-            <Popover><Popover.Trigger><Button isIconOnly variant="secondary" isDisabled={controlsBusy} aria-label="选择测速起点"><ChevronDown size={16}/></Button></Popover.Trigger>
-              <Popover.Content placement="bottom start"><Popover.Dialog className="run-start-menu"><Popover.Heading>阶段重测</Popover.Heading>
+      <div className="run-control-footer">
+        {running
+          ? inBandwidth&&<p className="run-control-note">暂停后可从已保存的带宽进度继续。</p>
+          : <p className="run-control-note">{continuation
+            ? continuation.available?"带宽进度已保存，已测 "+formatCount(continuation.input)+" 个地址。":continuation.warnings.join("。")
+            : "支持拖入 CSV、TXT 或 JSON 节点文件。"}</p>}
+        <div className="run-control-actions">
+          {running?<>
+            <Button variant="danger-soft" isDisabled={preparingLocal||cancelling||!runId} onPress={chooseCancel}><CircleStop size={16}/>取消测速</Button>
+            {inBandwidth&&runId&&<Button variant="primary" isDisabled={cancelling} onPress={()=>void stop(runId,"pause")}><Pause size={16}/>暂停测速</Button>}
+          </>:<>
+            <Popover>
+              <Button variant="tertiary" isDisabled={controlsBusy}>阶段重测<ChevronDown size={15}/></Button>
+              <Popover.Content placement="bottom end"><Popover.Dialog className="run-start-menu"><Popover.Heading>选择重测起点</Popover.Heading>
                 <Menu aria-label="阶段重测选项" onAction={key=>{const option=resume.options.find(item=>item.stage===String(key));if(option)chooseResume(option);}}>
                   {resume.options.map(option=><Menu.Item id={option.stage} key={option.stage} isDisabled={!option.available} textValue={resumeLabel(option.stage)}>
-                    <RefreshCw size={14}/><span><strong>{resumeLabel(option.stage)}</strong><small>{option.available?`${formatCount(option.input)} 个输入 · ${formatMeasuredAt(option.measuredAt)}`:option.warnings[0]||"当前结果没有完整检查点"}</small></span>{option.warnings.length>0&&<AlertTriangle size={13}/>}
+                    <RefreshCw size={14}/><span><strong>{resumeLabel(option.stage)}</strong><small>{option.available?formatCount(option.input)+" 个输入 · "+formatMeasuredAt(option.measuredAt):option.warnings[0]||"当前结果没有完整检查点"}</small></span>{option.warnings.length>0&&<AlertTriangle size={13}/>}
                   </Menu.Item>)}
                 </Menu>
                 {resume.error&&<p className="checkpoint-menu-error">{resume.error}</p>}
                 {resume.options.length===0&&!resume.error&&<p className="checkpoint-menu-empty">完成首轮测速后可从阶段重测</p>}
               </Popover.Dialog></Popover.Content>
             </Popover>
-          </div>
-          <Button variant="secondary" isDisabled={controlsBusy} onPress={()=>void runLocal()}><FolderOpen size={16}/>本地文件测速</Button>
-        </>}
+            <Button variant="secondary" isDisabled={controlsBusy} onPress={()=>void runLocal()}><FolderOpen size={16}/>本地文件测速</Button>
+            <Button variant={canContinue?"secondary":"primary"} isDisabled={controlsBusy} onPress={()=>void run({startStage:"source",allowStaleCheckpoint:false})}><Play size={16}/>{canContinue?"开始新测速":"开始测速"}</Button>
+            {canContinue&&continuation&&<Button variant="primary" isDisabled={controlsBusy} onPress={()=>chooseResume(continuation,true)}><Play size={16}/>继续测速</Button>}
+          </>}
+        </div>
       </div>
-      {running&&inBandwidth&&<p className="run-control-note">暂停会保存带宽进度，稍后可以继续测速。</p>}
-      {!running&&<p className="run-control-note">{continuation
-        ? continuation.available?`带宽进度已保存 · 已测 ${formatCount(continuation.input)} 个地址`:continuation.warnings.join("。")
-        : `使用 ${activeSources} 个启用的数据源，或选择、拖入 CSV / TXT / JSON 文件。`}</p>}
     </section>
     <section className="network-strip" aria-label="当前网络信息">
       <div className="network-item"><label>网络状态</label><strong className="network-status"><Wifi size={13} style={{display:"inline",marginRight:6}}/>{network.status==="online"?"已连接":"不可用"}</strong></div>
@@ -136,7 +136,7 @@ function historyLabel(summary:RunSummary){
   const elapsed=Math.max(0,date.getTime()-new Date(summary.startedAt).getTime());
   const qualified=summary.results.filter(result=>result.status==="qualified").length;
   const state=summary.partialResults?"已取消，已保留部分结果":summary.bandwidthSaved?"已暂停":summary.state==="completed"?"已完成":summary.state==="cancelled"?"已取消":"运行失败";
-  return `${timestamp} · ${summary.mode==="h3"?"H3":"TCP/HTTPS"} · ${summary.localFiles?"本地文件":"在线源"} · ${summary.quick?"快速":"完整"} · ${formatDuration(elapsed)} · ${qualified} 个达标 · ${state}`;
+  return `${timestamp} · ${summary.mode==="h3"?"H3":"TCP/HTTPS"} · ${summary.localFiles?"本地文件":"在线源"} · ${summary.quick?"旧版快速筛选 · ":""}${formatDuration(elapsed)} · ${qualified} 个达标 · ${state}`;
 }
 
 function RunProgressPanels({active=false,summary}:{active?:boolean;summary?:RunSummary}){
@@ -183,7 +183,7 @@ function RunProgressPanels({active=false,summary}:{active?:boolean;summary?:RunS
     </div>}
     {active&&<section className="panel run-progress-panel" aria-label="当前测速进度">
       <div className="active-stage-summary">
-        <div className="active-stage-title"><span><Gauge size={18}/></span><div><small>{run?.quick?"快速筛选":"完整筛选"}</small><h2>{currentStage.activity}进行中</h2><p>{metrics.detail}</p>{metrics.status&&<p>{metrics.status}</p>}{!!currentStage.current?.attemptsTotal&&!currentStage.current.queue&&<p>{formatCount(currentStage.current.passed+currentStage.current.failed)} / {formatCount(currentStage.current.input)} 节点</p>}</div></div>
+        <div className="active-stage-title"><span><Gauge size={18}/></span><div><small>{isH3?"H3":"普通（TCP/HTTPS）"}</small><h2>{currentStage.activity}进行中</h2><p>{metrics.detail}</p>{metrics.status&&<p>{metrics.status}</p>}{!!currentStage.current?.attemptsTotal&&!currentStage.current.queue&&<p>{formatCount(currentStage.current.passed+currentStage.current.failed)} / {formatCount(currentStage.current.input)} 节点</p>}</div></div>
         <div className="active-stage-metrics" data-estimate={Boolean(metrics.eta)}>
           <span><small>{currentStage.current?.queue?"目标进度":"阶段进度"}</small><strong>{Math.round(metrics.percent)}%</strong></span>
           <span><small>处理速率</small><strong>{metrics.rate>0?`${formatRate(metrics.rate)} ${metrics.rateUnit}`:"-"}</strong></span>
@@ -195,7 +195,7 @@ function RunProgressPanels({active=false,summary}:{active?:boolean;summary?:RunS
     </section>}
     {checkpointWarning&&<div className="checkpoint-save-warning" role="status"><AlertTriangle size={14}/>{checkpointWarning}</div>}
     <details className="panel run-details">
-      <summary>测速详情{!active&&run?.quick?" · 快速筛选":""}{httpStage?.input!==undefined&&!active?` · ${isH3?"HTTP/3":"HTTPS"} 已测 ${formatCount(httpInput)} 个节点`:""}</summary>
+      <summary>测速详情{!active&&summary?.quick?" · 旧版快速筛选":""}{httpStage?.input!==undefined&&!active?` · ${isH3?"HTTP/3":"HTTPS"} 已测 ${formatCount(httpInput)} 个节点`:""}</summary>
       <section className="stage-list" aria-label="测速阶段">
         {stageValues.map((stage,index)=>{const current=stage.current; const state=current?.state||"pending"; const attempts=current?.queue?`已完成 ${formatCount(current.passed+current.failed)} 节点`:current?.attemptsTotal?`探测 ${formatCount(current.attemptsCompleted??0)} / ${formatCount(current.attemptsTotal)}`:""; const skipped=current?.attemptsSkipped?`提前跳过 ${formatCount(current.attemptsSkipped)} 次`:""; const processed=(current?.passed??0)+(current?.failed??0); const detail=stage.id==="ranking"&&state==="completed"?`已选出 ${formatCount(summary?.results.length??current?.passed??0)} 个节点`:state==="pending"?"等待执行":state==="running"?(current?.queue?`新节点通过 ${formatCount(current.queue.passed)} / ${formatCount(current.queue.target)}`:`${formatCount(processed)} / ${formatCount(current?.input??0)} 节点`):state==="reused"?`${formatCount(current?.passed??0)} 通过 · 已复用`:state==="skipped"?"本轮不适用":state==="cancelled"?"已取消 · 阶段未完成":`${formatCount(current?.passed??0)} 通过 · ${formatCount(current?.failed??0)} 失败${current?.selected===undefined?"":` · 入选 ${formatCount(current.selected)}`}`; const timing=state==="running"?[attempts,formatDuration(current?.durationMs??0)].filter(Boolean).join(" · "):state==="reused"?formatMeasuredAt(current?.measuredAt):state==="skipped"?"":current?formatDuration(current.durationMs):""; return <div className="stage" data-state={state} key={stage.id}><span className="stage-node">{state==="completed"?<Check size={13}/>:state==="running"?<Activity size={13}/>:state==="reused"?<RefreshCw size={12}/>:state==="skipped"?<Minus size={12}/>:state==="cancelled"?<X size={12}/>:index+1}</span><div className="stage-copy"><strong>{stage.label}</strong><small title={detail}>{detail}</small>{skipped&&<small>{skipped}</small>}<div className="stage-time" title={attempts}>{timing}</div></div></div>})}
       </section>

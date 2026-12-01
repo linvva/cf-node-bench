@@ -27,7 +27,6 @@ let mockCancelled = false;
 let mockRunId = "";
 let mockStartedAt = "";
 let mockCompleted = 0;
-let mockQuick=false;
 let mockStartStage:RunStartStage="source";
 let mockParentRunId="";
 let mockCheckpointSettings:Settings|undefined;
@@ -297,7 +296,7 @@ function mockResults(runId=mockRunId, startedAt=mockStartedAt, completed=mockPla
   const passed=mockProgressStages(plan,completed).find(stage=>stage.name==="bandwidth")?.passed??0;
   const measured=(currentMockSettings().requireH3?h3MockResults():results).slice(0,passed);
   const retained=mockCancelled&&!keepResults?[]:completed>5?mockResultsWithPinned(measured):measured;
-  const now=new Date(); return {runId,startedAt:startedAt||now.toISOString(),finishedAt:now.toISOString(),quick:mockQuick,stages:mockProgressStages(plan,completed).map(stage=>mockCancelled&&stage.state==="running"?{...stage,state:"cancelled"}:stage),mode:currentMockSettings().requireH3?"h3":"tcp_https",workerHost:currentMockSettings().requireH3?effectiveVerificationHost(currentMockSettings()):undefined,logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:mockCancelled?"cancelled":"completed",partialResults:mockCancelled&&keepResults&&retained.length>0,results:retained,failures:mockFailures(plan,completed),publications:[],scoreWeights:structuredClone(currentMockSettings().scoreWeights),parentRunId:mockParentRunId||undefined,startStage:mockStartStage,reusedStages:plan.filter(stage=>stage.state==="reused").map(stage=>stage.name)};
+  const now=new Date(); return {runId,startedAt:startedAt||now.toISOString(),finishedAt:now.toISOString(),stages:mockProgressStages(plan,completed).map(stage=>mockCancelled&&stage.state==="running"?{...stage,state:"cancelled"}:stage),mode:currentMockSettings().requireH3?"h3":"tcp_https",workerHost:currentMockSettings().requireH3?effectiveVerificationHost(currentMockSettings()):undefined,logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:mockCancelled?"cancelled":"completed",partialResults:mockCancelled&&keepResults&&retained.length>0,results:retained,failures:mockFailures(plan,completed),publications:[],scoreWeights:structuredClone(currentMockSettings().scoreWeights),parentRunId:mockParentRunId||undefined,startStage:mockStartStage,reusedStages:plan.filter(stage=>stage.state==="reused").map(stage=>stage.name)};
 }
 
 function mockResume(summary:RunSummary):ResumeInfo{
@@ -429,11 +428,8 @@ export const bridge = {
     if(isDesktop()) return (await native()).app.TestDownloadAddress(settings);
     throw new Error("浏览器预览无法通过候选节点发起请求，请使用桌面应用");
   },
-  async startLocalFiles(paths:string[], quick=false):Promise<string> {
-    if(isDesktop()){
-      const {app}=await native();
-      return quick?app.StartLocalFilesWithStrategy(paths,true):app.StartLocalFiles(paths);
-    }
+  async startLocalFiles(paths:string[]):Promise<string> {
+    if(isDesktop())return (await native()).app.StartLocalFiles(paths);
     throw new Error("浏览器预览不支持读取本地文件，请使用桌面应用");
   },
   onFileDrop(handler:(paths:string[])=>void){
@@ -447,8 +443,8 @@ export const bridge = {
       if(!option?.available||request.baseRunId!==mockData.resume.baseRunId)throw new Error("阶段检查点已变化，请刷新后重试");
       if(option.warnings.length&&!request.allowStaleCheckpoint)throw new Error(`阶段检查点需要确认：${option.warnings.join("；")}`);
     }
-    mockActive=true;mockProgress=undefined;mockCancelled=false; mockParentRunId=request.startStage==="source"?"":mockData.resume.baseRunId??""; mockStartStage=request.startStage; mockQuick=request.startStage==="source"?Boolean(request.quick):Boolean(mockData.history.find(item=>item.runId===request.baseRunId)?.quick); mockRunId=`run-${Date.now()}`; mockStartedAt=new Date().toISOString(); mockRunSettings=structuredClone(mockData.settings); const plan=mockPlan(); const startIndex=startIndexFor(plan,mockStartStage); mockCompleted=startIndex; let step=startIndex;
-    mockTimer=window.setInterval(()=>{ const completed=Math.min(step,plan.length); mockCompleted=completed; const stages=mockProgressStages(plan,completed); mockProgress={runId:mockRunId,quick:mockQuick,mode:currentMockSettings().requireH3?"h3":"tcp_https",logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:"running",availableResults:mockAvailableResults(plan,completed),startedAt:mockStartedAt,stages,failures:mockFailures(plan,completed)}; for(const handler of progressHandlers)handler(mockProgress); if(completed===plan.length){ window.clearInterval(mockTimer); const summary=mockResults(); mockData.history=[summary,...mockData.history].slice(0,40); mockData.currentResultRunId=summary.runId; mockCheckpointSettings=mockRunSettings; mockData.resume=mockResume(summary); mockActive=false;completeHandlers.forEach(h=>h(summary)); if(summary.state==="completed")void bridge.publishRun(summary.runId,"all"); } step++; },520); return mockRunId;
+    mockActive=true;mockProgress=undefined;mockCancelled=false; mockParentRunId=request.startStage==="source"?"":mockData.resume.baseRunId??""; mockStartStage=request.startStage; mockRunId=`run-${Date.now()}`; mockStartedAt=new Date().toISOString(); mockRunSettings=structuredClone(mockData.settings); const plan=mockPlan(); const startIndex=startIndexFor(plan,mockStartStage); mockCompleted=startIndex; let step=startIndex;
+    mockTimer=window.setInterval(()=>{ const completed=Math.min(step,plan.length); mockCompleted=completed; const stages=mockProgressStages(plan,completed); mockProgress={runId:mockRunId,mode:currentMockSettings().requireH3?"h3":"tcp_https",logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:"running",availableResults:mockAvailableResults(plan,completed),startedAt:mockStartedAt,stages,failures:mockFailures(plan,completed)}; for(const handler of progressHandlers)handler(mockProgress); if(completed===plan.length){ window.clearInterval(mockTimer); const summary=mockResults(); mockData.history=[summary,...mockData.history].slice(0,40); mockData.currentResultRunId=summary.runId; mockCheckpointSettings=mockRunSettings; mockData.resume=mockResume(summary); mockActive=false;completeHandlers.forEach(h=>h(summary)); if(summary.state==="completed")void bridge.publishRun(summary.runId,"all"); } step++; },520); return mockRunId;
   },
   async cancelRun(keepResults=false,saveBandwidth=false){
     if(isDesktop()){

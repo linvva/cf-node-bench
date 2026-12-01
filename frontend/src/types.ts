@@ -13,14 +13,14 @@ export type StageState = "pending" | "running" | "completed" | "reused" | "skipp
 export interface StageQueue { pool: number; target: number; planned: number; active: number; pending: number; passed: number }
 export interface DownloadCheck { host: string; sampled: number; passed: number; failures: Partial<Record<FailureReason, number>> }
 export interface StageProgress { failures?: DownloadCheck["failures"]; name: string; input: number; passed: number; failed: number; selected?: number; queue?: StageQueue; attemptsCompleted?: number; attemptsSkipped?: number; attemptsTotal?: number; durationMs: number; state: StageState; measuredAt?: string }
-export interface RunProgress { quick?: boolean; downloadCheck?: DownloadCheck; availableResults?: number; localFiles?: boolean; mode?: Mode; logicalCandidates?: number; physicalCandidates?: number; downloadedBytes?: number; runId: string; state: string; startedAt: string; stages: StageProgress[]; failures: Partial<Record<FailureReason, number>>; message?: string; checkpointWarning?: string }
+export interface RunProgress { downloadCheck?: DownloadCheck; availableResults?: number; localFiles?: boolean; mode?: Mode; logicalCandidates?: number; physicalCandidates?: number; downloadedBytes?: number; runId: string; state: string; startedAt: string; stages: StageProgress[]; failures: Partial<Record<FailureReason, number>>; message?: string; checkpointWarning?: string }
 export type PublishTarget = "cloudflare" | "github" | "gist" | "telegram";
 export type PublishCredentialTarget = PublishTarget | "telegramRelay";
 export type PublicationState = "queued" | "running" | "succeeded" | "failed" | "skipped";
 export interface PublicationResult { target: PublishTarget; state: PublicationState; items: number; eligible?: number; skipped?: number; recordType?: "A" | "TXT"; url?: string; message?: string; startedAt?: string; finishedAt?: string }
 export interface PublicationUpdate { runId: string; result: PublicationResult }
 export type RunStartStage = "source" | "tcp" | "https" | "quic" | "http3" | "bandwidth" | "ranking";
-export interface RunStartRequest { quick?: boolean; continueBandwidth?: boolean; startStage: RunStartStage; baseRunId?: string; allowStaleCheckpoint: boolean }
+export interface RunStartRequest { continueBandwidth?: boolean; startStage: RunStartStage; baseRunId?: string; allowStaleCheckpoint: boolean }
 export interface ResumeOption { stage: Exclude<RunStartStage,"source">; available: boolean; input: number; measuredAt?: string; warnings: string[] }
 export interface ResumeInfo { continueBandwidth?: ResumeOption; baseRunId?: string; updatedAt?: string; options: ResumeOption[]; error?: string }
 export interface RunSummary { bandwidthSaved?: boolean; quick?: boolean; stages?: StageProgress[]; downloadCheck?: DownloadCheck; partialResults?: boolean; localFiles?: boolean; mode?: Mode; workerHost?: string; logicalCandidates?: number; physicalCandidates?: number; downloadedBytes?: number; runId: string; startedAt: string; finishedAt: string; state: string; results: ProbeResult[]; failures: Partial<Record<FailureReason, number>>; publications: PublicationResult[]; scoreWeights: ScoreWeights; parentRunId?: string; startStage?: RunStartStage; reusedStages: string[]; checkpointWarning?: string }

@@ -38,12 +38,11 @@ type h3Measurement struct {
 	completed bool // Bandwidth probe returned before cancellation.
 }
 
-func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, input RunInput, emit func(model.RunProgress)) model.RunSummary {
+func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, input RunInput, resumeLegacyQuick bool, emit func(model.RunProgress)) model.RunSummary {
 	started := time.Now()
 	progress := newProgress(id, started, emit)
 	progress.mu.Lock()
 	progress.value.Mode = model.ModeH3
-	progress.value.Quick = input.Plan.Quick
 	progress.mu.Unlock()
 	p := h3Pipeline{stagePipeline: stagePipeline{ctx: ctx, dependencies: e.Dependencies, settings: settings, progress: progress, pinned: pinnedKeys(input.Pinned)}, cache: map[string]*h3StageCache{}, retained: map[string]bool{}}
 	stage := input.Plan.StartStage
@@ -52,13 +51,13 @@ func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, 
 	}
 	checkpoint := Checkpoint{Version: CheckpointVersion, RunID: id, Settings: settings, Network: input.Plan.Network, Sources: input.Sources, CompletedAt: map[string]time.Time{}, StageSettings: map[string]config.Settings{}, StageNetworks: map[string]NetworkSnapshot{}}
 	checkpoint.LocalFiles = input.LocalFiles != nil
-	checkpoint.Quick = input.Plan.Quick
 	order := []string{"source", "filter", "dns", StageQUIC, StageHTTP3, StageBandwidth, StageRanking}
 	reuseUntil := slices.Index(order, stage)
 	if stage == StageQUIC {
 		reuseUntil = 1
 	} // DNS must be refreshed for a new QUIC measurement.
 	base := input.Plan.Base
+	checkpoint.Quick = resumeLegacyQuick || (stage == StageRanking && base != nil && base.Quick)
 	if base != nil && stage != StageSource {
 		checkpoint.LocalFiles = base.LocalFiles
 	}
@@ -122,6 +121,7 @@ func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, 
 		summary.Mode, summary.WorkerHost = model.ModeH3, settings.EffectiveVerificationHost()
 		summary.ScoreWeights = settings.ScoreWeights
 		summary.StartStage, summary.ParentRunID = stage, checkpoint.ParentRunID
+		summary.Quick = checkpoint.Quick
 		summary.BandwidthSaved = checkpointSaved && checkpoint.Download != nil && !errors.Is(context.Cause(ctx), errDiscardRun)
 		for _, s := range progress.snapshot() {
 			if s.State == "reused" {
@@ -185,9 +185,9 @@ func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, 
 	if stage == StageHTTP3 && !input.Plan.ContinueBandwidth {
 		p.checkResultDownloads(p.eligible(slices.Clone(groups), StageQUIC))
 	}
-	if checkpoint.Quick && stage != StageRanking {
+	if resumeLegacyQuick {
 		p.openDownload(&checkpoint, base, input.Plan.ContinueBandwidth, persist)
-		groups = p.quickH3(groups, &checkpoint, base, input.Plan.ContinueBandwidth, persist)
+		groups = p.resumeQuickH3(groups, &checkpoint, base, persist)
 		endDownload(ctx, &checkpoint, persist)
 		if ctx.Err() != nil {
 			return finish(nil, "cancelled")
@@ -208,7 +208,7 @@ func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, 
 	} else {
 		groups = cloneH3Results(checkpoint.HTTP3Results)
 	}
-	if !checkpoint.Quick && stage != StageRanking {
+	if !resumeLegacyQuick && stage != StageRanking {
 		groups = p.httpCandidates(groups)
 		if stage == StageBandwidth && !input.Plan.ContinueBandwidth {
 			p.checkResultDownloads(groups)

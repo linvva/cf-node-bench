@@ -40,17 +40,18 @@ type Bootstrap struct {
 }
 
 type App struct {
-	ctx        context.Context
-	desktop    *application.App
-	updates    *updateController
-	store      *storage.Store
-	manager    runengine.Manager
-	engine     runengine.Engine
-	publish    *publish.Service
-	queue      *publish.Coordinator
-	mu         sync.Mutex
-	restarting bool
-	runPending bool
+	ctx             context.Context
+	desktop         *application.App
+	updates         *updateController
+	store           *storage.Store
+	manager         runengine.Manager
+	engine          runengine.Engine
+	publish         *publish.Service
+	queue           *publish.Coordinator
+	mu              sync.Mutex
+	restarting      bool
+	runPending      bool
+	taskbarProgress func(taskbarProgress)
 }
 
 func NewApp(store *storage.Store) *App {
@@ -251,14 +252,10 @@ func (a *App) SelectLocalFiles() ([]string, error) {
 }
 
 func (a *App) StartLocalFiles(paths []string) (string, error) {
-	return a.StartLocalFilesWithStrategy(paths, false)
-}
-
-func (a *App) StartLocalFilesWithStrategy(paths []string, quick bool) (string, error) {
 	if len(paths) == 0 {
 		return "", fmt.Errorf("请选择节点文件")
 	}
-	return a.startRun(runengine.StartRequest{StartStage: runengine.StageSource, Quick: quick}, paths)
+	return a.startRun(runengine.StartRequest{StartStage: runengine.StageSource}, paths)
 }
 
 func downloadCheckProbe(settings config.Settings) runengine.BandwidthProbe {
@@ -398,8 +395,11 @@ func (a *App) startRun(request runengine.StartRequest, paths []string) (string, 
 		}
 		base = &checkpoint
 	}
-	input := runengine.RunInput{LocalFiles: localFiles, Sources: a.store.Sources(), Retained: retained, Pinned: pins, Plan: runengine.RunPlan{StartStage: stage, Base: base, Network: networkSnapshot, Save: a.store.SaveCheckpoint, Quick: request.Quick && stage == runengine.StageSource, ContinueBandwidth: request.ContinueBandwidth}}
+	input := runengine.RunInput{LocalFiles: localFiles, Sources: a.store.Sources(), Retained: retained, Pinned: pins, Plan: runengine.RunPlan{StartStage: stage, Base: base, Network: networkSnapshot, Save: a.store.SaveCheckpoint, ContinueBandwidth: request.ContinueBandwidth}}
 	id, err := a.manager.Start(a.appContext(), a.engine, settings, input, func(progress model.RunProgress) {
+		if a.taskbarProgress != nil {
+			a.taskbarProgress(taskbarProgressFor(progress))
+		}
 		if a.desktop != nil {
 			a.desktop.Event.Emit("run:progress", progress)
 		}

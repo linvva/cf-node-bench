@@ -62,7 +62,7 @@ for(const mode of ["tcp_https","h3"] as const){
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.clock.runFor(1500);
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator(".result-run-context span").filter({hasText:/完整筛选 · \d+ 个达标/})).toBeVisible();
+    await expect(page.locator(".result-run-context span").filter({hasText:/^\d+ 个达标$/})).toBeVisible();
     await page.getByRole("button",{name:"开始测速",exact:true}).click();
     await expect(page.getByRole("button",{name:"取消测速",exact:true})).toBeEnabled();
     await expect(page.getByRole("dialog")).toHaveCount(0);

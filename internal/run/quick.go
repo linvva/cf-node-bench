@@ -7,7 +7,8 @@ import (
 	"github.com/linvva/cf-node-bench/internal/model"
 )
 
-func (p *h3Pipeline) quickH3(groups []model.ProbeResult, c, base *Checkpoint, resume bool, save func()) []model.ProbeResult {
+// resumeQuickH3 finishes a paused quick run created by v0.12.
+func (p *h3Pipeline) resumeQuickH3(groups []model.ProbeResult, c, base *Checkpoint, save func()) []model.ProbeResult {
 	var extra, fresh []model.ProbeResult
 	for _, result := range p.eligible(groups, StageQUIC) {
 		if result.Pinned || p.retained[result.Candidate.Key()] {
@@ -25,21 +26,18 @@ func (p *h3Pipeline) quickH3(groups []model.ProbeResult, c, base *Checkpoint, re
 		}
 		return strings.Compare(a.Candidate.Key(), b.Candidate.Key())
 	})
-	var previous []model.ProbeResult
-	if resume {
-		previous = base.HTTP3Results
-		c.HTTP3Results = slices.Clone(previous)
-		cache := &h3StageCache{results: map[string]*h3Measurement{}, slots: make(chan struct{}, p.settings.HTTPConcurrency)}
-		done := make(chan struct{})
-		close(done)
-		for _, result := range previous {
-			for _, endpoint := range result.Endpoints {
-				key := (model.Candidate{IP: endpoint.IP, Port: result.Candidate.Port}).Key()
-				cache.results[key] = &h3Measurement{done: done, endpoint: endpoint}
-			}
+	previous := base.HTTP3Results
+	c.HTTP3Results = slices.Clone(previous)
+	cache := &h3StageCache{results: map[string]*h3Measurement{}, slots: make(chan struct{}, p.settings.HTTPConcurrency)}
+	done := make(chan struct{})
+	close(done)
+	for _, result := range previous {
+		for _, endpoint := range result.Endpoints {
+			key := (model.Candidate{IP: endpoint.IP, Port: result.Candidate.Port}).Key()
+			cache.results[key] = &h3Measurement{done: done, endpoint: endpoint}
 		}
-		p.cache[StageHTTP3] = cache
 	}
+	p.cache[StageHTTP3] = cache
 	known := quickCache(previous)
 	measure := func(batch []model.ProbeResult) []model.ProbeResult {
 		http := p.quickHTTP(StageHTTP3, batch, known, func(items []model.ProbeResult) []model.ProbeResult {
@@ -104,7 +102,8 @@ func quickCache(base []model.ProbeResult) map[string]model.ProbeResult {
 	return known
 }
 
-func (p stagePipeline) quickTCP(connections, retained []model.ProbeResult, c, base *Checkpoint, resume bool, save func()) []model.ProbeResult {
+// resumeQuickTCP finishes a paused quick run created by v0.12.
+func (p stagePipeline) resumeQuickTCP(connections, retained []model.ProbeResult, c, base *Checkpoint, save func()) []model.ProbeResult {
 	var pinned, fresh []model.ProbeResult
 	retainedKeys := map[string]bool{}
 	for _, result := range retained {
@@ -123,11 +122,8 @@ func (p stagePipeline) quickTCP(connections, retained []model.ProbeResult, c, ba
 		}
 		return strings.Compare(a.Candidate.Key(), b.Candidate.Key())
 	})
-	var previous []model.ProbeResult
-	if resume {
-		previous = base.HTTPSResults
-		c.HTTPSResults = slices.Clone(previous)
-	}
+	previous := base.HTTPSResults
+	c.HTTPSResults = slices.Clone(previous)
 	known := quickCache(previous)
 	passed := func(result model.ProbeResult) bool { return result.HTTPS.SuccessRate >= p.settings.HTTPMinSuccessRate }
 	var output []model.ProbeResult

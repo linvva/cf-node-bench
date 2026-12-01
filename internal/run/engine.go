@@ -65,39 +65,35 @@ func (e Engine) Run(ctx context.Context, runID string, settings config.Settings,
 	settings.AllowedPorts = slices.Clone(settings.AllowedPorts)
 	settings.AllowedCountries = slices.Clone(settings.AllowedCountries)
 	settings.BlockedCountries = slices.Clone(settings.BlockedCountries)
-	if input.Plan.ContinueBandwidth && input.Plan.Base != nil && input.Plan.Base.Download != nil {
-		input.Plan.Quick = input.Plan.Base.Quick
+	base := input.Plan.Base
+	input.Plan.ContinueBandwidth = input.Plan.ContinueBandwidth && base != nil && base.Download != nil
+	resumeLegacyQuick := input.Plan.ContinueBandwidth && base.Quick
+	if input.Plan.ContinueBandwidth {
 		input.Plan.StartStage = StageBandwidth
-		if input.Plan.Quick {
+		if resumeLegacyQuick {
 			input.Plan.StartStage = StageHTTPS
 			if settings.RequireH3 {
 				input.Plan.StartStage = StageHTTP3
 			}
 		}
 	} else {
-		input.Plan.ContinueBandwidth = false
-		input.Plan.StartStage = runStartStage(input.Plan.StartStage, settings, input.Plan.Base)
-		if input.Plan.StartStage == StageRanking && input.Plan.Base != nil {
-			input.Plan.Quick = input.Plan.Base.Quick
-		}
+		input.Plan.StartStage = runStartStage(input.Plan.StartStage, settings, base)
 	}
 	if settings.RequireH3 {
-		return e.runH3(ctx, runID, settings, input, emit)
+		return e.runH3(ctx, runID, settings, input, resumeLegacyQuick, emit)
 	}
 	started := time.Now()
 	progress := newProgress(runID, started, emit)
 	startStage := input.Plan.StartStage
-	base := input.Plan.Base
 	parentRunID := ""
 	if base != nil {
 		parentRunID = base.RunID
 	}
 	checkpoint := checkpointForRun(runID, parentRunID, settings, input.Sources, input.Plan.Network, startStage, base)
 	checkpoint.LocalFiles = checkpoint.LocalFiles || input.LocalFiles != nil
-	checkpoint.Quick = input.Plan.Quick
+	checkpoint.Quick = resumeLegacyQuick || (startStage == StageRanking && base != nil && base.Quick)
 	progress.mu.Lock()
 	progress.value.LocalFiles = checkpoint.LocalFiles
-	progress.value.Quick = checkpoint.Quick
 	progress.mu.Unlock()
 	checkpointSaved := false
 	pipeline := stagePipeline{ctx: ctx, dependencies: e.Dependencies, settings: settings, progress: progress, pinned: pinnedKeys(input.Pinned)}
@@ -143,6 +139,7 @@ func (e Engine) Run(ctx context.Context, runID string, settings config.Settings,
 		summary.ScoreWeights = settings.ScoreWeights
 		summary.ParentRunID = parentRunID
 		summary.StartStage = startStage
+		summary.Quick = checkpoint.Quick
 		summary.ReusedStages = reusedStages(startStage)
 		summary.BandwidthSaved = checkpointSaved && checkpoint.Download != nil && !errors.Is(context.Cause(ctx), errDiscardRun)
 		return summary
@@ -212,17 +209,15 @@ func (e Engine) Run(ctx context.Context, runID string, settings config.Settings,
 		pipeline.checkResultDownloads(tcpResults)
 	}
 
-	if checkpoint.Quick && startStage != StageRanking {
-		if input.Plan.ContinueBandwidth {
-			checkpoint.RetainedKeys = slices.Clone(base.RetainedKeys)
-			for _, result := range tcpResults {
-				if slices.Contains(checkpoint.RetainedKeys, result.Candidate.Key()) {
-					retainedResults = append(retainedResults, result)
-				}
+	if resumeLegacyQuick {
+		checkpoint.RetainedKeys = slices.Clone(base.RetainedKeys)
+		for _, result := range tcpResults {
+			if slices.Contains(checkpoint.RetainedKeys, result.Candidate.Key()) {
+				retainedResults = append(retainedResults, result)
 			}
 		}
 		pipeline.openDownload(&checkpoint, base, input.Plan.ContinueBandwidth, persistCheckpoint)
-		results = pipeline.quickTCP(tcpResults, retainedResults, &checkpoint, base, input.Plan.ContinueBandwidth, persistCheckpoint)
+		results = pipeline.resumeQuickTCP(tcpResults, retainedResults, &checkpoint, base, persistCheckpoint)
 		endDownload(ctx, &checkpoint, persistCheckpoint)
 		if ctx.Err() != nil {
 			return finish(nil, "cancelled")
@@ -269,7 +264,7 @@ func (e Engine) Run(ctx context.Context, runID string, settings config.Settings,
 		}
 	}
 
-	if !checkpoint.Quick && startStage != StageRanking {
+	if !resumeLegacyQuick && startStage != StageRanking {
 		// Pinned measurements are extra work, independent of the fresh-node quotas.
 		httpsResults = filter(httpsResults, func(result model.ProbeResult) bool {
 			if result.Pinned {
@@ -1070,7 +1065,7 @@ func (p *progressTracker) summary(started time.Time, results []model.ProbeResult
 	}
 	runID := p.value.RunID
 	localFiles := p.value.LocalFiles
-	quick, check, stages := p.value.Quick, p.value.DownloadCheck, p.copyStages()
+	check, stages := p.value.DownloadCheck, p.copyStages()
 	checkpointWarning := p.value.CheckpointWarning
 	failures := map[model.FailureReason]int{}
 	for k, v := range p.value.Failures {
@@ -1078,5 +1073,5 @@ func (p *progressTracker) summary(started time.Time, results []model.ProbeResult
 	}
 	p.mu.Unlock()
 	p.send()
-	return model.RunSummary{Quick: quick, DownloadCheck: check, Stages: stages, LocalFiles: localFiles, RunID: runID, StartedAt: started, FinishedAt: time.Now(), State: state, PartialResults: state == "cancelled" && len(results) > 0, Results: results, Failures: failures, CheckpointWarning: checkpointWarning}
+	return model.RunSummary{DownloadCheck: check, Stages: stages, LocalFiles: localFiles, RunID: runID, StartedAt: started, FinishedAt: time.Now(), State: state, PartialResults: state == "cancelled" && len(results) > 0, Results: results, Failures: failures, CheckpointWarning: checkpointWarning}
 }

@@ -173,7 +173,6 @@ type StageQueue struct {
 }
 
 type RunProgress struct {
-	Quick              bool                  `json:"quick,omitempty"`
 	DownloadCheck      *DownloadCheck        `json:"downloadCheck,omitempty"`
 	AvailableResults   int                   `json:"availableResults,omitempty"`
 	LocalFiles         bool                  `json:"localFiles,omitempty"`

@@ -13,7 +13,7 @@ import (
 	"github.com/linvva/cf-node-bench/internal/source"
 )
 
-func TestQuickSelectionStopsAfterFillingTarget(t *testing.T) {
+func TestLocalSelectionChecksAllEligibleHTTPBeforeFillingTarget(t *testing.T) {
 	for _, h3 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("h3=%t", h3), func(t *testing.T) {
 			candidates := downloadCandidates(8)
@@ -30,27 +30,20 @@ func TestQuickSelectionStopsAfterFillingTarget(t *testing.T) {
 			input.LocalFiles = &source.ParseResult{Candidates: slices.Clone(candidates)}
 			input.Pinned = []model.Candidate{candidates[7]}
 			input.Retained = []model.ProbeResult{{Candidate: candidates[6], TCP: model.ProbeStats{SuccessRate: 1}, Status: "qualified"}}
-			input.Plan.Quick = true
 			var saved Checkpoint
 			input.Plan.Save = func(checkpoint Checkpoint) error {
 				saved = checkpoint
 				return nil
 			}
-			summary := engine.Run(t.Context(), "quick", settings, input, nil)
-			if !summary.Quick || !summary.LocalFiles || len(summary.Results) != 3 || saved.HTTPSelectionComplete || saved.Download != nil {
-				t.Fatalf("unexpected final quick run: state=%s results=%d full HTTP=%t", summary.State, len(summary.Results), saved.HTTPSelectionComplete)
+			summary := engine.Run(t.Context(), "local", settings, input, nil)
+			if summary.Quick || !summary.LocalFiles || len(summary.Results) != 3 || !saved.HTTPSelectionComplete || saved.Download != nil {
+				t.Fatalf("unexpected final local run: state=%s results=%d full HTTP=%t", summary.State, len(summary.Results), saved.HTTPSelectionComplete)
 			}
-			if len(http.calls) != 6 || http.calls[candidates[4].Key()] != 0 || download.calls[candidates[6].Key()] != 1 || download.calls[candidates[7].Key()] != 1 {
+			if len(http.calls) != 8 || download.calls[candidates[6].Key()] != 1 || download.calls[candidates[7].Key()] != 1 {
 				t.Fatalf("later batch or extra nodes were handled incorrectly: HTTP=%v downloads=%v", http.calls, download.calls)
 			}
 			if len(connection.calls) != 8 && (h3 || len(connection.calls) != 7) {
 				t.Fatalf("unexpected connection probes: %v", connection.calls)
-			}
-			if restart := incompleteHTTPRestartStage(saved, settings, StageBandwidth); restart == "" {
-				t.Fatal("an incomplete HTTP pool should require new HTTP measurements")
-			}
-			if restart := incompleteHTTPRestartStage(saved, settings, StageRanking); restart != "" {
-				t.Fatalf("ranking should reuse completed quick downloads, got %q", restart)
 			}
 		})
 	}
@@ -67,7 +60,32 @@ func TestBandwidthProgressContinuesWithoutRepeatingMeasurements(t *testing.T) {
 				http := &h3ProbeStub{calls: map[string]int{}}
 				engine.Dependencies.HTTPS, engine.Dependencies.HTTP3 = http, http
 				input := h3RunInput()
-				input.Plan.Quick = quick
+				if quick {
+					// Model the first HTTP batch of a paused v0.12 run, before
+					// any completed download was saved.
+					base := Checkpoint{}
+					input.Plan.Save = func(checkpoint Checkpoint) error {
+						base = checkpoint
+						return nil
+					}
+					engine.Run(t.Context(), "legacy", settings, input, nil)
+					base.Quick = true
+					base.HTTPSelectionComplete = false
+					base.Download = &DownloadCheckpoint{}
+					firstBatch := func(result model.ProbeResult) bool {
+						return result.Candidate.Key() == candidates[0].Key() || result.Candidate.Key() == candidates[1].Key()
+					}
+					base.HTTPSResults = filter(base.HTTPSResults, firstBatch)
+					base.HTTP3Results = filter(base.HTTP3Results, firstBatch)
+					for _, stage := range []string{StageHTTPS, "retained", StageHTTP3, StageBandwidth, StageRanking} {
+						delete(base.CompletedAt, stage)
+					}
+					clear(http.calls)
+					for _, candidate := range candidates[:2] {
+						http.calls[candidate.Key()] = 1
+					}
+					input.Plan.Base, input.Plan.ContinueBandwidth = &base, true
+				}
 				var encoded []byte
 				input.Plan.Save = func(checkpoint Checkpoint) error {
 					var err error

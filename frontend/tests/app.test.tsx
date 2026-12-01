@@ -247,7 +247,7 @@ describe("CF Node Bench workspace",()=>{
     await waitFor(()=>expect(screen.getByRole("button",{name:/开始测速/})).toBeInTheDocument(),{timeout:8000});
     const settings=getAppState().settings;
     await actions.saveSettings({...settings,connectTimeoutMs:settings.connectTimeoutMs+100});
-    fireEvent.click(screen.getByRole("button",{name:"选择测速起点"}));
+    fireEvent.click(screen.getByRole("button",{name:"阶段重测"}));
     const option=await screen.findByRole("menuitem",{name:/从 HTTPS 开始/});
     expect(option).toHaveTextContent("个输入");
     fireEvent.click(option);

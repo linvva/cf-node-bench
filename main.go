@@ -47,6 +47,7 @@ func main() {
 		EnableFileDrop:   true,
 		URL:              "/",
 	})
+	app.taskbarProgress = newTaskbarProgress(window)
 	if runtime.GOOS == "windows" {
 		menu := application.NewMenu()
 		menu.AddSubmenu("界面").Add("重新加载界面").SetAccelerator("F5").OnClick(func(*application.Context) {

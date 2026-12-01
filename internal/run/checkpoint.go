@@ -158,7 +158,7 @@ func sameEnabledSources(left, right []source.HTTPSource) bool {
 }
 
 type Checkpoint struct {
-	Quick                 bool                       `json:"quick,omitempty"`
+	Quick                 bool                       `json:"quick,omitempty"` // v0.12 checkpoints with partial HTTP measurements
 	Download              *DownloadCheckpoint        `json:"download,omitempty"`
 	HTTPSelectionComplete bool                       `json:"httpSelectionComplete,omitempty"`
 	LocalFiles            bool                       `json:"localFiles,omitempty"`
@@ -199,7 +199,6 @@ type ResumeInfo struct {
 }
 
 type StartRequest struct {
-	Quick                bool   `json:"quick,omitempty"`
 	ContinueBandwidth    bool   `json:"continueBandwidth,omitempty"`
 	StartStage           string `json:"startStage"`
 	BaseRunID            string `json:"baseRunId,omitempty"`
@@ -207,7 +206,6 @@ type StartRequest struct {
 }
 
 type RunPlan struct {
-	Quick             bool
 	ContinueBandwidth bool
 	StartStage        string
 	Base              *Checkpoint
