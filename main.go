@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"path/filepath"
+	"runtime"
 
 	"github.com/linvva/cf-node-bench/internal/storage"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -46,6 +47,13 @@ func main() {
 		EnableFileDrop:   true,
 		URL:              "/",
 	})
+	if runtime.GOOS == "windows" {
+		menu := application.NewMenu()
+		menu.AddSubmenu("界面").Add("重新加载界面").SetAccelerator("F5").OnClick(func(*application.Context) {
+			window.SetURL("/")
+		})
+		window.SetMenu(menu)
+	}
 	window.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
 		desktop.Event.Emit("files:dropped", event.Context().DroppedFiles())
 	})

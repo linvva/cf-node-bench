@@ -8,6 +8,8 @@ let state=initial;
 let cancelRequestPending=false;
 let updateInitialized=false;
 let updateRevision=0;
+let runRevision=0;
+let completedRunRevision=0;
 const activePublications=new Set<string>();
 const listeners=new Set<()=>void>();
 const setState=(patch:Partial<AppState>)=>{state={...state,...patch};listeners.forEach(listener=>listener());};
@@ -15,8 +17,16 @@ const setState=(patch:Partial<AppState>)=>{state={...state,...patch};listeners.f
 export const actions={
   async init(){
     try {
-      const data=await bridge.bootstrap();
-      setState({...data,ready:true,startupError:undefined,current:data.history.find(summary=>summary.runId===data.currentResultRunId)??data.history[0]});
+      const runAtRequest=runRevision;
+      const completedAtRequest=completedRunRevision;
+      const {currentRunId,currentProgress,...data}=await bridge.bootstrap();
+      const activeRun=runAtRequest===runRevision
+        ? {currentRunId,running:Boolean(currentRunId),progress:currentProgress}
+        : {currentRunId:state.currentRunId,running:state.running,progress:state.progress};
+      const history=completedAtRequest===completedRunRevision
+        ? {history:data.history,currentResultRunId:data.currentResultRunId,current:data.history.find(summary=>summary.runId===data.currentResultRunId)??data.history[0]}
+        : {history:state.history,currentResultRunId:state.currentResultRunId,current:state.current,resume:state.resume};
+      setState({...data,...history,...activeRun,ready:true,startupError:undefined});
       if(!updateInitialized){updateInitialized=true;void updateAction(()=>bridge.updateStatus());}
     } catch(error){setState({ready:true,startupError:String(error)});}
   },
@@ -67,6 +77,7 @@ export const actions={
 };
 
 async function startTask(start:()=>Promise<string>,stage:RunStartRequest["startStage"],input:number,localFiles:boolean,quick:boolean){
+  runRevision++;
   setState({running:true,cancelling:false,error:undefined,progress:{runId:"",quick,mode:state.settings.requireH3?"h3":"tcp_https",localFiles,state:"running",startedAt:new Date().toISOString(),stages:[{name:stage,input,passed:0,failed:0,durationMs:0,state:"running"}],failures:{}}});
   try {
     const id=await start();
@@ -82,8 +93,13 @@ async function updateAction(run:()=>Promise<UpdateState>){
 export function updateBusy(value:AppState){return value.running||value.cancelling||value.preparingLocal||value.savingMode||value.publishing;}
 
 bridge.onUpdate(update=>{updateRevision++;setState({update});});
-bridge.onProgress(progress=>setState({progress,running:progress.state==="running",...(progress.state!=="running"?{cancelling:cancelRequestPending}:{})}));
+bridge.onProgress(progress=>{
+  runRevision++;
+  setState({progress,currentRunId:progress.runId,running:progress.state==="running",...(progress.state!=="running"?{cancelling:cancelRequestPending}:{})});
+});
 bridge.onComplete(summary=>{
+  runRevision++;
+  completedRunRevision++;
   setState({running:false,cancelling:cancelRequestPending,current:summary,currentResultRunId:summary.runId,history:[summary,...state.history.filter(item=>item.runId!==summary.runId)].slice(0,40),progress:state.progress?{...state.progress,state:summary.state,stages:state.progress.stages.map(stage=>stage.state==="running"?summary.state==="cancelled"?{...stage,state:"cancelled"}:{...stage,state:"completed",passed:summary.results.length,failed:Math.max(0,stage.input-summary.results.length),durationMs:stage.durationMs||28}:stage)}:undefined,currentRunId:undefined});
   void bridge.bootstrap().then(data=>{if(state.current?.runId===summary.runId)setState({sources:data.sources,network:data.network,resume:data.resume});});
 });

@@ -95,7 +95,8 @@ func endDownload(ctx context.Context, c *Checkpoint, save func()) {
 		c.Download = nil
 		return
 	}
-	if errors.Is(context.Cause(ctx), errDiscardRun) {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, errDiscardRun) || errors.Is(cause, errKeepCancelledResults) {
 		c.Download = nil
 	}
 	save()

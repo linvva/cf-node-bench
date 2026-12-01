@@ -81,6 +81,8 @@ for(const mode of ["tcp_https","h3"] as const)test(`HTTP selection and download 
   await expect(page.getByRole("progressbar",{name:"带宽进度"})).toHaveAttribute("aria-valuenow","60");
   await expect(page.getByLabel("候选路径")).toContainText(`200${mode==="h3"?"新节点入选":"HTTPS 入选"}`);
   await expect(page.getByText("本阶段预计剩余",{exact:true})).toHaveCount(0);
+  const columns=await page.locator(".active-stage-metrics").evaluate((element)=>getComputedStyle(element).gridTemplateColumns.split(" "));
+  expect(columns).toHaveLength(3);
   await page.screenshot({path:testInfo.outputPath("download-queue.png")});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBe(0);
 });
@@ -508,7 +510,7 @@ test("an unconfigured H3 destination never publishes to the ordinary target",asy
   await expect(page.getByLabel("发布状态")).toContainText("H3 未配置发布目标",{timeout:10000});await expect(page.getByRole("link",{name:"打开 Gist Raw 文件"})).toHaveCount(0);
 });
 
-test("native preflight, quick selection and saved bandwidth continuation are reachable",async({page})=>{
+test("native preflight, quick selection, reloading active progress and pausing are reachable",async({page})=>{
   await installNative(page);
   await page.addInitScript(()=>{
     let runId="quick-paused";
@@ -516,19 +518,26 @@ test("native preflight, quick selection and saved bandwidth continuation are rea
     const resume={baseRunId:runId,options:[],continueBandwidth:{stage:"bandwidth",available:true,input:2,warnings:[]}};
     let saved=false;
     let summary:Record<string,unknown>|undefined;
+    const progress=(id:string)=>({runId:id,state:"running",quick:true,startedAt,stages:[{name:"https",input:4,passed:3,failed:1,durationMs:400,state:"completed",failures:{tls_timeout:1}},{name:"bandwidth",input:3,passed:1,failed:1,durationMs:1300,state:"running",queue:{pool:3,target:2,planned:3,active:1,pending:0,passed:1}}],failures:{tls_timeout:1}});
     window.__nativeApi={
       ...window.__nativeApi,
-      Bootstrap:()=>({version:"test",history:summary?[summary]:[],currentResultRunId:summary?.runId,resume:saved?resume:{options:[]}}),
+      Bootstrap:()=>{
+        const currentRunId=sessionStorage.getItem("test-active-run")??undefined;
+        return {version:"test",history:summary?[summary]:[],currentResultRunId:summary?.runId,resume:saved?resume:{options:[]},
+          currentRunId,currentProgress:currentRunId?progress(currentRunId):undefined};
+      },
       TestDownloadAddress:({bandwidthTestUrl})=>({host:new URL(bandwidthTestUrl).hostname,sampled:3,passed:0,failures:{tls_timeout:2,http_status:1}}),
       StartRun:request=>{
         if(!saved&&(request.startStage!=="source"||!request.quick))throw new Error("Expected quick selection");
         if(saved&&(!request.continueBandwidth||request.baseRunId!==resume.baseRunId))throw new Error("Expected bandwidth continuation");
         if(saved)runId="quick-resumed";
-        setTimeout(()=>window.__emitNative("run:progress",{runId,state:"running",quick:true,startedAt,stages:[{name:"https",input:4,passed:3,failed:1,durationMs:400,state:"completed",failures:{tls_timeout:1}},{name:"bandwidth",input:3,passed:1,failed:1,durationMs:1300,state:"running",queue:{pool:3,target:2,planned:3,active:1,pending:0,passed:1}}],failures:{tls_timeout:1}}),30);
+        sessionStorage.setItem("test-active-run",runId);
+        setTimeout(()=>window.__emitNative("run:progress",progress(runId)),30);
         return runId;
       },
       SaveBandwidthAndStop:()=>{
         saved=true;
+        sessionStorage.removeItem("test-active-run");
         summary={runId,state:"cancelled",quick:true,bandwidthSaved:true,startedAt,finishedAt:new Date().toISOString(),results:[]};
         setTimeout(()=>window.__emitNative("run:complete",summary),30);
         return true;
@@ -547,9 +556,12 @@ test("native preflight, quick selection and saved bandwidth continuation are rea
   await expect(page.getByLabel("当前测速进度")).toContainText("快速筛选");
   await page.locator(".run-details > summary").click();
   await expect(page.getByText("TLS 握手超时 1",{exact:true})).toBeVisible();
-  await page.getByRole("button",{name:"保存进度并停止",exact:true}).click();
-  await expect(page.getByRole("combobox",{name:"查看历史运行"})).toContainText("已保存进度");
+  await page.reload();
+  await expect(page.getByLabel("当前测速进度")).toContainText("新节点通过 1 / 2");
+  await expect(page.getByRole("button",{name:"开始测速",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"暂停测速",exact:true}).click();
+  await expect(page.getByRole("combobox",{name:"查看历史运行"})).toContainText("已暂停");
   await expect(page.getByLabel("发布状态")).toHaveCount(0);
-  await page.getByRole("button",{name:"继续带宽测速",exact:true}).click();
+  await page.getByRole("button",{name:"继续测速",exact:true}).click();
   await expect(page.getByLabel("当前测速进度")).toContainText("新节点通过 1 / 2");
 });

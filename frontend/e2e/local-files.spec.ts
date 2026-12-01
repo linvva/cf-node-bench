@@ -21,7 +21,7 @@ test("native file selection and window drops start one-time runs without changin
 
   await page.evaluate(()=>{(window as unknown as {__localFiles:{selected:string[]}}).__localFiles.selected=["C:\\节点\\nodes.csv","C:\\Downloads\\nodes.json"];});
   await local.click();
-  await expect(local).toBeDisabled();
+  await expect(local).toHaveCount(0);
   await expect(page.getByRole("tab",{name:"H3",exact:true})).toBeDisabled();
   await expect(page.getByLabel("当前测速进度")).toContainText("读取本地文件");
   await page.evaluate(()=>{(window as unknown as {__localFiles:{drop(paths:string[]):void}}).__localFiles.drop(["ignored.txt"]);});
@@ -39,7 +39,7 @@ test("native file selection and window drops start one-time runs without changin
   await page.screenshot({path:testInfo.outputPath("local-file-drop.png")});
   await page.evaluate(()=>{const transfer=new DataTransfer();transfer.items.add(new File(["ignored browser content"],"drop.txt"));window.dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));(window as unknown as {__localFiles:{drop(paths:string[]):void}}).__localFiles.drop(["C:\\节点\\h3.txt"]);});
   await expect(page.getByRole("heading",{name:"测速工作台"})).toBeVisible();
-  await expect(local).toBeDisabled();
+  await expect(local).toHaveCount(0);
   expect(await page.evaluate(()=>((window as unknown as {__localFiles:{calls:string[][]}}).__localFiles.calls))).toHaveLength(2);
   await page.evaluate(()=>{(window as unknown as {__localFiles:{complete():void}}).__localFiles.complete();});
   await expect(page.getByRole("heading",{name:"测速结果 · H3 · 本地文件"})).toBeVisible();

@@ -75,6 +75,10 @@ func TestManagerCancellationKeepsOnlyCompletedResults(t *testing.T) {
 				t.Cleanup(func() { manager.Cancel() })
 				waitCancellationSignal(t, blocked)
 				waitCancellationSignal(t, available)
+				id, progress := manager.Snapshot()
+				if id == "" || progress == nil || progress.RunID != id || progress.AvailableResults != 3 {
+					t.Fatalf("active run should be visible to a reloaded UI: id=%q, progress=%+v", id, progress)
+				}
 				var cancelled bool
 				if keep {
 					cancelled = manager.CancelWithResults(true)
@@ -85,8 +89,14 @@ func TestManagerCancellationKeepsOnlyCompletedResults(t *testing.T) {
 					t.Fatal("running task was not cancelled")
 				}
 				summary := waitCancellationSummary(t, done)
+				if id, progress := manager.Snapshot(); id != "" || progress != nil {
+					t.Fatal("finished run remained in the active snapshot")
+				}
 				if summary.State != "cancelled" || summary.PartialResults != keep || maxAvailable != 3 {
 					t.Fatalf("unexpected cancellation: summary=%+v available=%d", summary, maxAvailable)
+				}
+				if summary.BandwidthSaved || last.Download != nil {
+					t.Fatal("cancellation must clear the resumable bandwidth measurements")
 				}
 				if !keep && len(summary.Results) != 0 {
 					t.Fatalf("default cancellation kept results: %+v", summary.Results)

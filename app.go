@@ -32,6 +32,7 @@ type Bootstrap struct {
 	History            []model.RunSummary   `json:"history"`
 	PinnedNodes        []model.PinnedNode   `json:"pinnedNodes"`
 	Network            NetworkInfo          `json:"network"`
+	CurrentProgress    *model.RunProgress   `json:"currentProgress,omitempty"`
 	Current            string               `json:"currentRunId,omitempty"`
 	Resume             runengine.ResumeInfo `json:"resume"`
 	CurrentResultRunID string               `json:"currentResultRunId,omitempty"`
@@ -93,7 +94,8 @@ func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) 
 
 func (a *App) Bootstrap() Bootstrap {
 	network := detectNetwork()
-	return Bootstrap{Version: buildVersion, Settings: a.store.Settings(), PublishSettings: a.store.PublishSettingsView(), Sources: a.store.Sources(), History: a.store.History(), PinnedNodes: a.store.PinnedNodes(), Network: network, Current: a.manager.Current(), Resume: a.resumeInfo(network), MigrationNotice: a.store.MigrationNotice(), CurrentResultRunID: a.store.CurrentResultID()}
+	current, progress := a.manager.Snapshot()
+	return Bootstrap{Version: buildVersion, Settings: a.store.Settings(), PublishSettings: a.store.PublishSettingsView(), Sources: a.store.Sources(), History: a.store.History(), PinnedNodes: a.store.PinnedNodes(), Network: network, Current: current, CurrentProgress: progress, Resume: a.resumeInfo(network), MigrationNotice: a.store.MigrationNotice(), CurrentResultRunID: a.store.CurrentResultID()}
 }
 
 func (a *App) SetNodePinned(runID, candidateKey string, pinned bool) ([]model.PinnedNode, error) {

@@ -34,12 +34,15 @@ async function workspace(availableResults=2){
 }
 
 describe("cancelling with complete results",()=>{
-  it("uses full-result availability instead of a stage's passed count",async()=>{
+  it("confirms bandwidth cancellation without offering incomplete results",async()=>{
     await workspace(0);
     fireEvent.click(screen.getByRole("button",{name:"取消测速"}));
+    const dialog=await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("清除续测进度");
+    expect(within(dialog).queryByRole("button",{name:"保留结果并结束"})).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button",{name:"丢弃结果并取消"}));
     await waitFor(()=>expect(api.CancelRun).toHaveBeenCalledOnce());
     expect(api.CancelRunWithResults).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("keeps complete results, shows the actual count, and allows manual publishing and copying",async()=>{
@@ -51,7 +54,7 @@ describe("cancelling with complete results",()=>{
     expect(api.CancelRun).not.toHaveBeenCalled();
     await update(3);
     expect(dialog).toHaveTextContent("当前有 3 个节点");
-    fireEvent.click(within(dialog).getByRole("button",{name:"保留已通过节点并结束"}));
+    fireEvent.click(within(dialog).getByRole("button",{name:"保留结果并结束"}));
     await waitFor(()=>expect(api.CancelRunWithResults).toHaveBeenCalledExactlyOnceWith(true));
     await finish(true);
     expect(screen.getByText("已取消，已保留部分结果 · 1 个节点")).toBeInTheDocument();
@@ -83,15 +86,15 @@ describe("cancelling with complete results",()=>{
     await workspace();
     const open=()=>fireEvent.click(screen.getByRole("button",{name:"取消测速"}));
     open();
-    fireEvent.click(await screen.findByRole("button",{name:"继续测速并关闭"}));
+    fireEvent.click(await screen.findByRole("button",{name:"返回测速"}));
     await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     open();
-    fireEvent.click(await screen.findByRole("button",{name:"继续测速"}));
+    fireEvent.click(await screen.findByRole("button",{name:"返回"}));
     await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(api.CancelRun).not.toHaveBeenCalled();
     expect(api.CancelRunWithResults).not.toHaveBeenCalled();
     open();
-    fireEvent.click(await screen.findByRole("button",{name:"丢弃本轮结果并取消"}));
+    fireEvent.click(await screen.findByRole("button",{name:"丢弃结果并取消"}));
     await waitFor(()=>expect(api.CancelRun).toHaveBeenCalledOnce());
     expect(api.CancelRunWithResults).not.toHaveBeenCalled();
   });
@@ -101,15 +104,15 @@ describe("cancelling with complete results",()=>{
     const danger=vi.spyOn(toast,"danger");
     vi.mocked(api.CancelRunWithResults).mockRejectedValueOnce(new Error("disk full"));
     fireEvent.click(screen.getByRole("button",{name:"取消测速"}));
-    fireEvent.click(await screen.findByRole("button",{name:"保留已通过节点并结束"}));
+    fireEvent.click(await screen.findByRole("button",{name:"保留结果并结束"}));
     await waitFor(()=>expect(danger).toHaveBeenCalledWith(expect.stringContaining("disk full")));
     let resolve!:(value:boolean)=>void;
     vi.mocked(api.CancelRunWithResults).mockImplementationOnce(()=>new Promise(value=>{resolve=value;}));
-    fireEvent.click(screen.getByRole("button",{name:"保留已通过节点并结束"}));
-    await waitFor(()=>expect(screen.getByRole("button",{name:"保留已通过节点并结束"})).toBeDisabled());
-    expect(screen.getByRole("button",{name:"丢弃本轮结果并取消"})).toBeDisabled();
-    expect(screen.getByRole("button",{name:"继续测速"})).toBeDisabled();
-    fireEvent.click(screen.getByRole("button",{name:"保留已通过节点并结束"}));
+    fireEvent.click(screen.getByRole("button",{name:"保留结果并结束"}));
+    await waitFor(()=>expect(screen.getByRole("button",{name:"保留结果并结束"})).toBeDisabled());
+    expect(screen.getByRole("button",{name:"丢弃结果并取消"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"返回"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button",{name:"保留结果并结束"}));
     expect(api.CancelRunWithResults).toHaveBeenCalledTimes(2);
     await act(async()=>resolve(true));
     await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -139,7 +142,7 @@ describe("cancelling with complete results",()=>{
     let resolve!:(value:boolean)=>void;
     vi.mocked(api.CancelRunWithResults).mockImplementationOnce(()=>new Promise(value=>{resolve=value;}));
     fireEvent.click(screen.getByRole("button",{name:"取消测速"}));
-    fireEvent.click(await screen.findByRole("button",{name:"保留已通过节点并结束"}));
+    fireEvent.click(await screen.findByRole("button",{name:"保留结果并结束"}));
     await finish();
     await waitFor(()=>expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.getByRole("button",{name:"开始测速"})).toBeDisabled();

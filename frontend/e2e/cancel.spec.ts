@@ -22,11 +22,11 @@ for(const mode of ["tcp_https","h3"] as const){
       });
     })).toBe(true);
     await page.screenshot({path:testInfo.outputPath("cancel-choice.png")});
-    await page.getByRole("button",{name:"继续测速",exact:true}).click();
+    await page.getByRole("button",{name:"返回",exact:true}).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button",{name:"取消测速",exact:true})).toBeVisible();
     await page.getByRole("button",{name:"取消测速",exact:true}).click();
-    await page.getByRole("button",{name:keep?"保留已通过节点并结束":"丢弃本轮结果并取消",exact:true}).click();
+    await page.getByRole("button",{name:keep?"保留结果并结束":"丢弃结果并取消",exact:true}).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("button",{name:"开始测速",exact:true})).toBeVisible();
     if(keep){

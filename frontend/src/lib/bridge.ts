@@ -22,6 +22,7 @@ const completeHandlers = new Set<Handler<RunSummary>>();
 const publishHandlers = new Set<Handler<PublicationUpdate>>();
 let mockTimer: number | undefined;
 let mockActive=false;
+let mockProgress:RunProgress|undefined;
 let mockCancelled = false;
 let mockRunId = "";
 let mockStartedAt = "";
@@ -89,6 +90,7 @@ export function normalizeBootstrap(value: Bootstrap): Bootstrap {
     history: Array.isArray(value?.history) ? value.history.slice(0,40).map(normalizeSummary) : [],
     network: value?.network ?? {interface:"",ipv4:"",status:"unavailable"},
     resume:normalizeResume(value?.resume),
+    currentProgress:value?.currentProgress?normalizeProgress(value.currentProgress):undefined,
   };
 }
 
@@ -311,7 +313,15 @@ function mockResume(summary:RunSummary):ResumeInfo{
   const names=[connection,http,"bandwidth","ranking"] as const;
   const plan=mockPlan();
   const completed=summary.state==="completed"?plan.length:mockCompleted;
-  return {baseRunId:summary.runId,updatedAt:measuredAt,options:names.map(stage=>({stage,input:plan.find(item=>item.name===stage)?.input??0,available:startIndexFor(plan,stage)<=completed&&(!changed||stage===connection)&&!(stage==="ranking"&&thresholdChanged),measuredAt,warnings:changed&&stage!==connection?["H3 要求或验证域名已变化，需要重新探测连接"]:warnings(stage)}))};
+  const canContinue=!changed&&!connectionChanged&&!httpChanged&&!bandwidthChanged&&!thresholdChanged;
+  const continueBandwidth=summary.bandwidthSaved?{
+    stage:"bandwidth" as const,
+    input:summary.stages?.find(stage=>stage.name==="bandwidth")?.attemptsCompleted??0,
+    available:canContinue,
+    measuredAt,
+    warnings:canContinue?[]:["测速设置已变化，请重新测量"],
+  }:undefined;
+  return {continueBandwidth,baseRunId:summary.runId,updatedAt:measuredAt,options:names.map(stage=>({stage,input:plan.find(item=>item.name===stage)?.input??0,available:startIndexFor(plan,stage)<=completed&&(!changed||stage===connection)&&!(stage==="ranking"&&thresholdChanged),measuredAt,warnings:changed&&stage!==connection?["H3 要求或验证域名已变化，需要重新探测连接"]:warnings(stage)}))};
 }
 
 function normalizePublishSettings(value?:PublishSettingsView):PublishSettingsView {
@@ -357,7 +367,10 @@ export const bridge = {
   async restartForUpdate(){if(!isDesktop())throw new Error(previewUpdate.error);await (await native()).app.RestartForUpdate();},
   onUpdate(handler:Handler<UpdateState>){return nativeEvent<UpdateState>("update:state",handler);},
   async openURL(url:string){if(isDesktop())await (await native()).openURL(url);else window.open(url,"_blank","noopener,noreferrer");},
-  async bootstrap(): Promise<Bootstrap> { const value=isDesktop() ? await (await native()).app.Bootstrap() : structuredClone(mockData); return normalizeBootstrap(value); },
+  async bootstrap(): Promise<Bootstrap> {
+    const value=isDesktop()?await (await native()).app.Bootstrap():{...structuredClone(mockData),currentRunId:mockActive?mockRunId:undefined,currentProgress:mockActive?mockProgress:undefined};
+    return normalizeBootstrap(value);
+  },
   async saveSettings(value: Settings) { if(isDesktop()) return (await native()).app.SaveSettings(value); if(mockActive&&value.requireH3!==mockData.settings.requireH3)throw new Error("测速中不能切换 H3 要求"); mockData.settings=structuredClone(value); const base=mockData.history.find(summary=>summary.runId===mockData.resume.baseRunId); if(base)mockData.resume=mockResume(base); },
   async saveSources(value: HTTPSource[]) { if(isDesktop()) return (await native()).app.SaveSources(value); mockData.sources=structuredClone(value); },
   async setNodePinned(runId:string,key:string,pinned:boolean):Promise<PinnedNode[]>{
@@ -434,10 +447,27 @@ export const bridge = {
       if(!option?.available||request.baseRunId!==mockData.resume.baseRunId)throw new Error("阶段检查点已变化，请刷新后重试");
       if(option.warnings.length&&!request.allowStaleCheckpoint)throw new Error(`阶段检查点需要确认：${option.warnings.join("；")}`);
     }
-    mockActive=true;mockCancelled=false; mockParentRunId=request.startStage==="source"?"":mockData.resume.baseRunId??""; mockStartStage=request.startStage; mockQuick=request.startStage==="source"?Boolean(request.quick):Boolean(mockData.history.find(item=>item.runId===request.baseRunId)?.quick); mockRunId=`run-${Date.now()}`; mockStartedAt=new Date().toISOString(); mockRunSettings=structuredClone(mockData.settings); const plan=mockPlan(); const startIndex=startIndexFor(plan,mockStartStage); mockCompleted=startIndex; let step=startIndex;
-    mockTimer=window.setInterval(()=>{ const completed=Math.min(step,plan.length); mockCompleted=completed; const stages=mockProgressStages(plan,completed); progressHandlers.forEach(h=>h({runId:mockRunId,quick:mockQuick,mode:currentMockSettings().requireH3?"h3":"tcp_https",logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:"running",availableResults:mockAvailableResults(plan,completed),startedAt:mockStartedAt,stages,failures:mockFailures(plan,completed)})); if(completed===plan.length){ window.clearInterval(mockTimer); const summary=mockResults(); mockData.history=[summary,...mockData.history].slice(0,40); mockData.currentResultRunId=summary.runId; mockCheckpointSettings=mockRunSettings; mockData.resume=mockResume(summary); mockActive=false;completeHandlers.forEach(h=>h(summary)); if(summary.state==="completed")void bridge.publishRun(summary.runId,"all"); } step++; },520); return mockRunId;
+    mockActive=true;mockProgress=undefined;mockCancelled=false; mockParentRunId=request.startStage==="source"?"":mockData.resume.baseRunId??""; mockStartStage=request.startStage; mockQuick=request.startStage==="source"?Boolean(request.quick):Boolean(mockData.history.find(item=>item.runId===request.baseRunId)?.quick); mockRunId=`run-${Date.now()}`; mockStartedAt=new Date().toISOString(); mockRunSettings=structuredClone(mockData.settings); const plan=mockPlan(); const startIndex=startIndexFor(plan,mockStartStage); mockCompleted=startIndex; let step=startIndex;
+    mockTimer=window.setInterval(()=>{ const completed=Math.min(step,plan.length); mockCompleted=completed; const stages=mockProgressStages(plan,completed); mockProgress={runId:mockRunId,quick:mockQuick,mode:currentMockSettings().requireH3?"h3":"tcp_https",logicalCandidates:currentMockSettings().requireH3?h3MockCandidates().length:undefined,physicalCandidates:currentMockSettings().requireH3?h3MockCandidates().reduce((sum,candidate)=>sum+(candidate.addressType==="domain"?2:1),0):undefined,downloadedBytes:currentMockSettings().requireH3&&completed>5&&mockStartStage!=="ranking"?(plan[5].passed+(plan[5].passed>0&&h3MockCandidates().some(candidate=>candidate.addressType==="domain")?1:0))*currentMockSettings().maxDownloadBytes:0,state:"running",availableResults:mockAvailableResults(plan,completed),startedAt:mockStartedAt,stages,failures:mockFailures(plan,completed)}; for(const handler of progressHandlers)handler(mockProgress); if(completed===plan.length){ window.clearInterval(mockTimer); const summary=mockResults(); mockData.history=[summary,...mockData.history].slice(0,40); mockData.currentResultRunId=summary.runId; mockCheckpointSettings=mockRunSettings; mockData.resume=mockResume(summary); mockActive=false;completeHandlers.forEach(h=>h(summary)); if(summary.state==="completed")void bridge.publishRun(summary.runId,"all"); } step++; },520); return mockRunId;
   },
-  async cancelRun(keepResults=false,saveBandwidth=false){ if(isDesktop()){const {app}=await native();return saveBandwidth?app.SaveBandwidthAndStop():keepResults?app.CancelRunWithResults(true):app.CancelRun();} if(!mockActive)return false; mockCancelled=true; window.clearInterval(mockTimer); const summary=mockResults(mockRunId,mockStartedAt,mockCompleted,keepResults); mockData.history=[summary,...mockData.history].slice(0,40); mockData.currentResultRunId=summary.runId; mockCheckpointSettings=mockRunSettings; mockData.resume=mockResume(summary); mockActive=false;completeHandlers.forEach(h=>h(summary)); return true; },
+  async cancelRun(keepResults=false,saveBandwidth=false){
+    if(isDesktop()){
+      const {app}=await native();
+      return saveBandwidth?app.SaveBandwidthAndStop():keepResults?app.CancelRunWithResults(true):app.CancelRun();
+    }
+    if(!mockActive)return false;
+    mockCancelled=true;
+    window.clearInterval(mockTimer);
+    const summary=mockResults(mockRunId,mockStartedAt,mockCompleted,keepResults);
+    if(saveBandwidth)summary.bandwidthSaved=true;
+    mockData.history=[summary,...mockData.history].slice(0,40);
+    mockData.currentResultRunId=summary.runId;
+    mockCheckpointSettings=mockRunSettings;
+    mockData.resume=mockResume(summary);
+    mockActive=false;
+    completeHandlers.forEach(handler=>handler(summary));
+    return true;
+  },
   onProgress(handler:Handler<RunProgress>){ progressHandlers.add(handler); const off=nativeEvent<RunProgress>("run:progress",value=>handler(normalizeProgress(value))); return ()=>{progressHandlers.delete(handler); off?.();}; },
   onComplete(handler:Handler<RunSummary>){ completeHandlers.add(handler); const off=nativeEvent<RunSummary>("run:complete",value=>handler(normalizeSummary(value))); return ()=>{completeHandlers.delete(handler); off?.();}; },
   onPublish(handler:Handler<PublicationUpdate>){ publishHandlers.add(handler); const off=nativeEvent<PublicationUpdate>("publish:progress",handler); return ()=>{publishHandlers.delete(handler); off?.();}; },

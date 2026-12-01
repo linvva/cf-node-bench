@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Menu, Modal, Popover, ProgressBar, Switch, toast } from "@heroui/react";
-import { Activity, AlertTriangle, Check, ChevronDown, FolderOpen, ChevronRight, CircleStop, Gauge, GitMerge, Minus, Play, Plus, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
+import { Activity, AlertTriangle, Check, ChevronDown, FolderOpen, ChevronRight, CircleStop, Gauge, GitMerge, Minus, Pause, Play, Plus, RefreshCw, ShieldCheck, Wifi, X } from "lucide-react";
 import { actions, useAppStore } from "../../store";
 import type { ResumeOption, RunStartRequest, RunSummary, StageProgress } from "../../types";
 import { ResultsTable } from "../results/ResultsTable";
@@ -14,7 +14,8 @@ export function RunWorkspace(){
   const settings=useAppStore(state=>state.settings);
   const progress=useAppStore(state=>state.progress);
   const cancelling=useAppStore(state=>state.cancelling);
-  const runId=progress?.runId;
+  const currentRunId=useAppStore(state=>state.currentRunId);
+  const runId=progress?.runId||currentRunId;
   const [pendingCancel,setPendingCancel]=useState<string>();
   const [pendingResume,setPendingResume]=useState<{option:ResumeOption; continuation:boolean}>();
   const [historyRunId,setHistoryRunId]=useState<string>();
@@ -28,6 +29,7 @@ export function RunWorkspace(){
   const [savingRetention,setSavingRetention]=useState(false);
   const controlsBusy=running||cancelling||preparingLocal||savingH3||savingRetention;
   const continuation=resume.continueBandwidth;
+  const canContinue=Boolean(continuation?.available);
   const inBandwidth=progress?.stages.some(stage=>stage.name==="bandwidth"&&stage.state==="running");
   const toggleRetention=async(value:boolean)=>{
     setSavingRetention(true);
@@ -38,13 +40,17 @@ export function RunWorkspace(){
   const setRequireH3=async(value:boolean)=>{try{await actions.setRequireH3(value);}catch(reason){toast.danger(String(reason));}};
   const runLocal=async()=>{try{await actions.startLocal();}catch(reason){toast.danger(`启动失败：${String(reason)}`);}};
   const run=async(request:RunStartRequest)=>{try{await actions.start(request);}catch(reason){toast.danger(`启动失败：${String(reason)}`);}};
-  const cancel=async(keepResults:boolean,id:string,saveBandwidth=false)=>{
-    try{await actions.cancel(keepResults,id,saveBandwidth);setPendingCancel(undefined);}catch(reason){toast.danger(`取消失败：${String(reason)}`);}
+  const stop=async(id:string,action:"pause"|"discard"|"keep")=>{
+    try{
+      await actions.cancel(action==="keep",id,action==="pause");
+      setPendingCancel(undefined);
+    }catch(reason){toast.danger(`${action==="pause"?"暂停":"取消"}失败：${String(reason)}`);}
   };
   const chooseCancel=()=>{
     if(!runId)return;
-    if((progress?.availableResults??0)>0)setPendingCancel(runId);
-    else void cancel(false,runId);
+    const hasBandwidthProgress=progress?.stages.some(stage=>stage.name==="bandwidth"&&stage.state!=="pending");
+    if(hasBandwidthProgress||(progress?.availableResults??0)>0)setPendingCancel(runId);
+    else void stop(runId,"discard");
   };
   const chooseResume=(option:ResumeOption,continuation=false)=>{
     if(!option.available)return;
@@ -66,12 +72,12 @@ export function RunWorkspace(){
       <p className="run-control-note">{quick?"按连接表现分批做 HTTP 与带宽测试，达到新节点目标后结束。":"验证所有连接合格节点的 HTTP 表现，再按表现安排带宽测试。"}</p>
       <div className="page-actions run-control-actions">
         {running?<>
-          <Button variant="secondary" isDisabled><FolderOpen size={16}/>本地文件测速</Button>
-          {inBandwidth&&runId&&<Button variant="secondary" isDisabled={cancelling} onPress={()=>void cancel(false,runId,true)}>保存进度并停止</Button>}
+          {inBandwidth&&runId&&<Button variant="primary" isDisabled={cancelling} onPress={()=>void stop(runId,"pause")}><Pause size={16}/>暂停测速</Button>}
           <Button variant="danger-soft" isDisabled={preparingLocal||cancelling||!runId} onPress={chooseCancel}><CircleStop size={16}/>取消测速</Button>
         </>:<>
+          {continuation&&<Button variant={canContinue?"primary":"secondary"} isDisabled={controlsBusy||!canContinue} onPress={()=>chooseResume(continuation,true)}><Play size={16}/>继续测速</Button>}
           <div className="run-start-actions">
-            <Button variant="primary" isDisabled={controlsBusy} onPress={()=>void run({startStage:"source",allowStaleCheckpoint:false})}><Play size={16}/>开始测速</Button>
+            <Button variant={canContinue?"secondary":"primary"} isDisabled={controlsBusy} onPress={()=>void run({startStage:"source",allowStaleCheckpoint:false})}><Play size={16}/>{canContinue?"开始新测速":"开始测速"}</Button>
             <Popover><Popover.Trigger><Button isIconOnly variant="secondary" isDisabled={controlsBusy} aria-label="选择测速起点"><ChevronDown size={16}/></Button></Popover.Trigger>
               <Popover.Content placement="bottom start"><Popover.Dialog className="run-start-menu"><Popover.Heading>阶段重测</Popover.Heading>
                 <Menu aria-label="阶段重测选项" onAction={key=>{const option=resume.options.find(item=>item.stage===String(key));if(option)chooseResume(option);}}>
@@ -85,11 +91,11 @@ export function RunWorkspace(){
             </Popover>
           </div>
           <Button variant="secondary" isDisabled={controlsBusy} onPress={()=>void runLocal()}><FolderOpen size={16}/>本地文件测速</Button>
-          {continuation&&<Button variant="secondary" isDisabled={controlsBusy||!continuation.available} onPress={()=>chooseResume(continuation,true)}><RefreshCw size={15}/>继续带宽测速</Button>}
         </>}
       </div>
+      {running&&inBandwidth&&<p className="run-control-note">暂停会保存带宽进度，稍后可以继续测速。</p>}
       {!running&&<p className="run-control-note">{continuation
-        ? continuation.available?`已保存 ${formatCount(continuation.input)} 个地址的带宽测量`:continuation.warnings.join("。")
+        ? continuation.available?`带宽进度已保存 · 已测 ${formatCount(continuation.input)} 个地址`:continuation.warnings.join("。")
         : `使用 ${activeSources} 个启用的数据源，或选择、拖入 CSV / TXT / JSON 文件。`}</p>}
     </section>
     <section className="network-strip" aria-label="当前网络信息">
@@ -103,7 +109,23 @@ export function RunWorkspace(){
       {history.map(item=><option key={item.runId} value={item.runId}>{historyLabel(item)}</option>)}
     </select>}/>
     {!running&&displayedSummary&&<RunProgressPanels summary={displayedSummary} key={displayedSummary.runId}/>}
-    {pendingCancel&&<Modal isOpen onOpenChange={open=>{if(!open&&!cancelling)setPendingCancel(undefined)}}><Modal.Trigger className="sr-only" aria-label="取消测速确认" tabIndex={-1}><span/></Modal.Trigger><Modal.Backdrop isDismissable={!cancelling} isKeyboardDismissDisabled={cancelling}><Modal.Container size="md"><Modal.Dialog><Modal.Header><Modal.Heading>如何处理已通过节点？</Modal.Heading><Modal.CloseTrigger aria-label="继续测速并关闭" isDisabled={cancelling}><X size={17}/></Modal.CloseTrigger></Modal.Header><Modal.Body><p>当前有 {progress?.availableResults??0} 个节点已完整完成连接、HTTP 和带宽测速并通过门槛。</p><p>选择期间测速仍会继续，以结束时实际完成的结果为准。保留结果仍按最终结果数选优，已完整测完的固化节点额外加入；正在采样的节点不保留。保留后可查看、复制、导出和手动发布，不会自动发布。</p></Modal.Body><Modal.Footer style={{display:"grid",gridTemplateColumns:"1fr"}}><Button variant="tertiary" isDisabled={cancelling} onPress={()=>setPendingCancel(undefined)}>继续测速</Button><Button variant="danger-soft" isDisabled={cancelling} onPress={()=>void cancel(false,pendingCancel)}>丢弃本轮结果并取消</Button><Button variant="primary" isDisabled={cancelling} onPress={()=>void cancel(true,pendingCancel)}>保留已通过节点并结束</Button></Modal.Footer></Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>}
+    {pendingCancel&&<Modal isOpen onOpenChange={open=>{if(!open&&!cancelling)setPendingCancel(undefined)}}>
+      <Modal.Trigger className="sr-only" aria-label="取消测速确认" tabIndex={-1}><span/></Modal.Trigger>
+      <Modal.Backdrop isDismissable={!cancelling} isKeyboardDismissDisabled={cancelling}>
+        <Modal.Container size="md"><Modal.Dialog>
+          <Modal.Header><Modal.Heading>取消本轮测速？</Modal.Heading><Modal.CloseTrigger aria-label="返回测速" isDisabled={cancelling}><X size={17}/></Modal.CloseTrigger></Modal.Header>
+          <Modal.Body>
+            <p>取消将结束本轮测速并清除续测进度。选择期间测速仍会继续。</p>
+            {(progress?.availableResults??0)>0&&<p>当前有 {progress?.availableResults} 个节点已通过全部测试。可按最终结果数选优并保留，供查看、复制、导出和手动发布。</p>}
+          </Modal.Body>
+          <Modal.Footer style={{display:"grid",gridTemplateColumns:"1fr"}}>
+            <Button variant="tertiary" isDisabled={cancelling} onPress={()=>setPendingCancel(undefined)}>返回</Button>
+            <Button variant="danger-soft" isDisabled={cancelling} onPress={()=>void stop(pendingCancel,"discard")}>丢弃结果并取消</Button>
+            {(progress?.availableResults??0)>0&&<Button variant="secondary" isDisabled={cancelling} onPress={()=>void stop(pendingCancel,"keep")}>保留结果并结束</Button>}
+          </Modal.Footer>
+        </Modal.Dialog></Modal.Container>
+      </Modal.Backdrop>
+    </Modal>}
     {pendingResume&&<Modal isOpen onOpenChange={open=>{if(!open)setPendingResume(undefined)}}><Modal.Trigger className="sr-only" aria-label="阶段检查点确认"><span/></Modal.Trigger><Modal.Backdrop><Modal.Container size="md"><Modal.Dialog><Modal.Header><Modal.Heading>确认使用阶段检查点</Modal.Heading><Modal.CloseTrigger aria-label="关闭"><X size={17}/></Modal.CloseTrigger></Modal.Header><Modal.Body><p>{pendingResume.continuation?"将复用已保存的带宽测量，继续测试余下节点。":"将复用此前阶段的测量值。所选操作为「"+resumeLabel(pendingResume.option.stage)+"」。"}</p><ul className="checkpoint-warning-list">{pendingResume.option.warnings.map(warning=><li key={warning}>{warning}</li>)}</ul><p className="checkpoint-warning-note">最终结果可能混合不同时刻的网络指标。</p></Modal.Body><Modal.Footer><Button variant="tertiary" onPress={()=>setPendingResume(undefined)}>取消</Button><Button variant="primary" onPress={()=>{const {option,continuation}=pendingResume;setPendingResume(undefined);void run({startStage:option.stage,baseRunId:resume.baseRunId,allowStaleCheckpoint:true,...(continuation?{continueBandwidth:true}:{})});}}>{pendingResume.continuation?"仍然继续":"仍然重测"}</Button></Modal.Footer></Modal.Dialog></Modal.Container></Modal.Backdrop></Modal>}
   </div>;
 }
@@ -113,7 +135,7 @@ function historyLabel(summary:RunSummary){
   const timestamp=date.toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
   const elapsed=Math.max(0,date.getTime()-new Date(summary.startedAt).getTime());
   const qualified=summary.results.filter(result=>result.status==="qualified").length;
-  const state=summary.partialResults?"已取消，已保留部分结果":summary.bandwidthSaved?"已保存进度":summary.state==="completed"?"已完成":summary.state==="cancelled"?"已取消":"运行失败";
+  const state=summary.partialResults?"已取消，已保留部分结果":summary.bandwidthSaved?"已暂停":summary.state==="completed"?"已完成":summary.state==="cancelled"?"已取消":"运行失败";
   return `${timestamp} · ${summary.mode==="h3"?"H3":"TCP/HTTPS"} · ${summary.localFiles?"本地文件":"在线源"} · ${summary.quick?"快速":"完整"} · ${formatDuration(elapsed)} · ${qualified} 个达标 · ${state}`;
 }
 
@@ -162,7 +184,7 @@ function RunProgressPanels({active=false,summary}:{active?:boolean;summary?:RunS
     {active&&<section className="panel run-progress-panel" aria-label="当前测速进度">
       <div className="active-stage-summary">
         <div className="active-stage-title"><span><Gauge size={18}/></span><div><small>{run?.quick?"快速筛选":"完整筛选"}</small><h2>{currentStage.activity}进行中</h2><p>{metrics.detail}</p>{metrics.status&&<p>{metrics.status}</p>}{!!currentStage.current?.attemptsTotal&&!currentStage.current.queue&&<p>{formatCount(currentStage.current.passed+currentStage.current.failed)} / {formatCount(currentStage.current.input)} 节点</p>}</div></div>
-        <div className="active-stage-metrics">
+        <div className="active-stage-metrics" data-estimate={Boolean(metrics.eta)}>
           <span><small>{currentStage.current?.queue?"目标进度":"阶段进度"}</small><strong>{Math.round(metrics.percent)}%</strong></span>
           <span><small>处理速率</small><strong>{metrics.rate>0?`${formatRate(metrics.rate)} ${metrics.rateUnit}`:"-"}</strong></span>
           <span><small>阶段用时</small><strong>{metrics.durationMs?formatDuration(metrics.durationMs):"-"}</strong></span>

@@ -14,9 +14,10 @@ import (
 var ErrAlreadyRunning = errors.New("已有测速任务正在运行")
 
 type Manager struct {
-	mu      sync.Mutex
-	cancel  context.CancelCauseFunc
-	current string
+	mu       sync.Mutex
+	cancel   context.CancelCauseFunc
+	current  string
+	progress *model.RunProgress
 }
 
 func (m *Manager) Start(parent context.Context, engine Engine, settings config.Settings, input RunInput, emit func(model.RunProgress), done func(model.RunSummary)) (string, error) {
@@ -30,7 +31,16 @@ func (m *Manager) Start(parent context.Context, engine Engine, settings config.S
 	m.cancel, m.current = cancel, id
 	go func() {
 		defer cancel(nil)
-		summary := engine.Run(ctx, id, settings, input, emit)
+		summary := engine.Run(ctx, id, settings, input, func(progress model.RunProgress) {
+			if progress.State == "running" {
+				m.mu.Lock()
+				m.progress = &progress
+				m.mu.Unlock()
+			}
+			if emit != nil {
+				emit(progress)
+			}
+		})
 		m.mu.Lock()
 		if ctx.Err() != nil && summary.State == "completed" {
 			// A cancellation accepted before this lock wins the completion race.
@@ -42,6 +52,7 @@ func (m *Manager) Start(parent context.Context, engine Engine, settings config.S
 		}
 		m.cancel = nil
 		m.current = ""
+		m.progress = nil
 		m.mu.Unlock()
 		if done != nil {
 			done(summary)
@@ -75,3 +86,10 @@ func (m *Manager) cancelWithCause(cause error) bool {
 	return true
 }
 func (m *Manager) Current() string { m.mu.Lock(); defer m.mu.Unlock(); return m.current }
+
+// Snapshot returns the active run and its latest progress for a newly loaded UI.
+func (m *Manager) Snapshot() (string, *model.RunProgress) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.current, m.progress
+}
