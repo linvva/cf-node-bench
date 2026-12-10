@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"github.com/wailsapp/wails/v3/pkg/updater/providers/endpoint"
 )
@@ -87,22 +86,33 @@ func newUpdateController(version, publicKey, manifestURL string, client *http.Cl
 	return c
 }
 
-func (a *App) configureUpdater(desktop *application.App) error {
-	c := newUpdateController(buildVersion, updatePublicKey, updateManifestURL, nil, desktop.Updater, func(state UpdateState) {
-		desktop.Event.Emit("update:state", state)
-	})
-	desktop.Event.On(updater.EventDownloadProgress, func(event *application.CustomEvent) {
-		if progress, ok := event.Data.(updater.Progress); ok {
-			c.progress(progress)
+// The installer and signed manifest format are shared with previous releases.
+type updaterHost struct {
+	quit     func()
+	progress func(updater.Progress)
+}
+
+func (h *updaterHost) Emit(name string, data ...any) bool {
+	if name == updater.EventDownloadProgress && len(data) > 0 {
+		if progress, ok := data[0].(updater.Progress); ok {
+			h.progress(progress)
 		}
-	})
-	a.mu.Lock()
+	}
+	return true
+}
+
+func (*updaterHost) OnEvent(string, func(any)) func()                      { return func() {} }
+func (*updaterHost) OpenWindow(updater.WindowOptions) updater.WindowHandle { return nil }
+func (h *updaterHost) Quit()                                               { h.quit() }
+
+func (a *App) configureUpdater(quit func()) {
+	host := &updaterHost{quit: quit}
+	c := newUpdateController(buildVersion, updatePublicKey, updateManifestURL, nil, updater.New(host), nil)
+	host.progress = c.progress
 	a.updates = c
-	a.mu.Unlock()
 	if c.backend != nil {
 		go func() { _, _ = a.CheckForUpdate() }()
 	}
-	return nil
 }
 
 func (c *updateController) snapshot() UpdateState {

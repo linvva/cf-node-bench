@@ -1,0 +1,20 @@
+{
+  "name": "CF-Node-Bench",
+  "identifier": "com.linvva.cf-node-bench",
+  "license": "GPL-3.0-only",
+  "icon": "build/appicon.png",
+  "out": "build/bin",
+  "windows": {
+    "displayName": "CF Node Bench"
+  },
+  "linux": {
+    "webview": false,
+    "formats": []
+  },
+  "macos": {
+    "minimumSystemVersion": "12.0",
+    "infoPlist": {
+      "CFBundleDisplayName": "CF Node Bench"
+    }
+  }
+}

@@ -2,13 +2,12 @@
 /.serena/
 /.codegraph/
 /node_modules/
-/frontend/dist/*
-!/frontend/dist/.gitkeep
+/frontend/dist/
 /frontend/node_modules/
 /frontend/playwright-report/
 /frontend/test-results/
-/frontend/wailsjs/
 /frontend/bindings/
+/frontend/wailsjs/
 /build/darwin/icons.icns
 /*.syso
 /.task/

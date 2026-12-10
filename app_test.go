@@ -18,7 +18,6 @@ import (
 	runengine "github.com/linvva/cf-node-bench/internal/run"
 	"github.com/linvva/cf-node-bench/internal/source"
 	"github.com/linvva/cf-node-bench/internal/storage"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func testApp(t *testing.T) *App {
@@ -30,12 +29,10 @@ func testApp(t *testing.T) *App {
 	return NewApp(store)
 }
 
-func TestAppServiceStartupKeepsApplicationContext(t *testing.T) {
+func TestAppKeepsApplicationContext(t *testing.T) {
 	app := testApp(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := app.ServiceStartup(ctx, application.ServiceOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	app.ctx = ctx
 	cancel()
 	if app.appContext().Err() != context.Canceled {
 		t.Fatal("application context cancellation was not preserved")

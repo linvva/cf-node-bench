@@ -14,7 +14,7 @@ concurrency:
 
 env:
   NODE_VERSION: "24"
-  WAILS_VERSION: "v3.1.0"
+  GOFLAGS: -tags=mygo_nowebview
   UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
 
 jobs:
@@ -25,56 +25,25 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
-
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Set up Node.js
+      - name: Set up Node.js for relay tests
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Validate update public key
         run: node -e 'if (Buffer.from(process.env.UPDATE_PUBLIC_KEY || "", "base64").length !== 32) throw new Error("Configure the UPDATE_PUBLIC_KEY repository variable before releasing")'
 
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
-
-      - name: Generate desktop bindings
-        run: wails3 generate bindings -ts -i -clean=true
-
       - name: Run Go tests
         run: go test ./...
 
-      - name: Run frontend tests
-        run: pnpm test
-
       - name: Run Telegram relay tests
-        run: pnpm test:relay
-
-      - name: Check frontend types
-        run: pnpm typecheck
-
-      - name: Install Playwright Chromium
-        run: pnpm --dir frontend exec playwright install --with-deps chromium
-
-      - name: Run browser tests
-        run: pnpm test:e2e
+        run: node --test deploy/telegram-relay/worker.test.mjs
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.arch }}
@@ -112,69 +81,40 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
-
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
-
-      - name: Set executable version metadata
+      - name: Build native application
         shell: bash
         run: |
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          const version = process.env.GITHUB_REF_NAME.replace(/^v/, '').split('-')[0];
-          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release tag');
-          const path = 'build/windows/info.json';
-          const info = JSON.parse(fs.readFileSync(path, 'utf8'));
-          info.fixed.file_version = info.fixed.product_version = version;
-          info.info['0409'].FileVersion = info.info['0409'].ProductVersion = version;
-          fs.writeFileSync(path, JSON.stringify(info));
-          for (const [file, pattern, value] of [
-            ['build/windows/wails.exe.manifest', /(<assemblyIdentity[^>]*\bversion=")[^"]+/, `${version}.0`],
-            ['build/darwin/Info.plist', /(<key>CFBundle(?:ShortVersionString|Version)<\/key>\s*<string>)[^<]+/g, version],
-          ]) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(pattern, (_match, prefix) => prefix + value));
-          NODE
-
-      - name: Build application
-        shell: bash
-        run: wails3 build GOOS=${{ matrix.goos }} GOARCH=${{ matrix.arch }} VERSION="${GITHUB_REF_NAME#v}"
+          export MYGO_LDFLAGS="-X main.buildVersion=${GITHUB_REF_NAME#v} -X main.updatePublicKey=$UPDATE_PUBLIC_KEY"
+          go tool mygo build -skip-installer -skip-dmg -skip-notarize -platform "${{ matrix.goos }}/${{ matrix.arch }}" -version "$GITHUB_REF_NAME"
 
       - name: Verify architecture and prepare release file
         shell: bash
+        env:
+          PLATFORM: ${{ matrix.goos }}
+          ARCH: ${{ matrix.arch }}
+          SUFFIX: ${{ matrix.suffix }}
         run: |
-          binary="build/bin/CF-Node-Bench${{ matrix.goos == 'windows' && '.exe' || '' }}"
+          build="build/bin/$PLATFORM-$ARCH"
+          case "$PLATFORM" in
+            windows) binary="$build/CF-Node-Bench.exe" ;;
+            darwin)  binary="$build/CF-Node-Bench.app/Contents/MacOS/CF-Node-Bench" ;;
+            linux)   binary="$build/cf-node-bench" ;;
+          esac
           info="$(go version -m "$binary")"
-          [[ "$info" == *"GOOS=${{ matrix.goos }}"* ]]
-          [[ "$info" == *"GOARCH=${{ matrix.arch }}"* ]]
+          [[ "$info" == *"GOOS=$PLATFORM"* ]]
+          [[ "$info" == *"GOARCH=$ARCH"* ]]
           mkdir -p release
-          output="release/CF-Node-Bench-${GITHUB_REF_NAME}-${{ matrix.suffix }}"
-          if [[ '${{ matrix.goos }}' == darwin ]]; then
+          output="release/CF-Node-Bench-$GITHUB_REF_NAME-$SUFFIX"
+          if [[ "$PLATFORM" == darwin ]]; then
             [[ "$(lipo -archs "$binary")" == '${{ matrix.arch == 'amd64' && 'x86_64' || 'arm64' }}' ]]
-            wails3 task bundle:darwin
-            ditto -c -k --norsrc --noextattr --keepParent build/bin/CF-Node-Bench.app "$output"
+            codesign --verify --deep --strict "$build/CF-Node-Bench.app"
+            ditto -c -k --norsrc --noextattr --keepParent "$build/CF-Node-Bench.app" "$output"
             [[ "$(zipinfo -1 "$output" | cut -d/ -f1 | sort -u)" == 'CF-Node-Bench.app' ]]
           else
             cp "$binary" "$output"

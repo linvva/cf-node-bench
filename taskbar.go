@@ -5,9 +5,8 @@ import (
 	runengine "github.com/linvva/cf-node-bench/internal/run"
 )
 
-type taskbarProgressState uint32
+type taskbarProgressState int
 
-// Values correspond to the Windows TBPFLAG states.
 const (
 	taskbarHidden        taskbarProgressState = 0
 	taskbarIndeterminate taskbarProgressState = 1

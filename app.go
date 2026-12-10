@@ -15,7 +15,6 @@ import (
 	runengine "github.com/linvva/cf-node-bench/internal/run"
 	"github.com/linvva/cf-node-bench/internal/source"
 	"github.com/linvva/cf-node-bench/internal/storage"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type NetworkInfo struct {
@@ -40,18 +39,18 @@ type Bootstrap struct {
 }
 
 type App struct {
-	ctx             context.Context
-	desktop         *application.App
-	updates         *updateController
-	store           *storage.Store
-	manager         runengine.Manager
-	engine          runengine.Engine
-	publish         *publish.Service
-	queue           *publish.Coordinator
-	mu              sync.Mutex
-	restarting      bool
-	runPending      bool
-	taskbarProgress func(taskbarProgress)
+	ctx           context.Context
+	updates       *updateController
+	store         *storage.Store
+	manager       runengine.Manager
+	engine        runengine.Engine
+	publish       *publish.Service
+	queue         *publish.Coordinator
+	mu            sync.Mutex
+	restarting    bool
+	runPending    bool
+	onComplete    func(model.RunSummary, error)
+	onPublication func()
 }
 
 func NewApp(store *storage.Store) *App {
@@ -86,11 +85,6 @@ func (f trackingFetcher) Fetch(ctx context.Context, current source.HTTPSource) (
 	}
 	_ = f.store.UpdateSourceStatus(current.ID, time.Now(), status, count)
 	return result, err
-}
-
-func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	a.ctx = ctx
-	return nil
 }
 
 func (a *App) Bootstrap() Bootstrap {
@@ -238,19 +232,6 @@ func (a *App) StartRun(request runengine.StartRequest) (string, error) {
 	return a.startRun(request, nil)
 }
 
-func (a *App) SelectLocalFiles() ([]string, error) {
-	if a.manager.Current() != "" {
-		return nil, runengine.ErrAlreadyRunning
-	}
-	if a.desktop == nil {
-		return nil, fmt.Errorf("文件选择仅在桌面应用中可用")
-	}
-	return a.desktop.Dialog.OpenFile().
-		SetTitle("选择节点文件开始测速").
-		AddFilter("节点文件 (*.csv, *.txt, *.json)", "*.csv;*.txt;*.json").
-		PromptForMultipleSelection()
-}
-
 func (a *App) StartLocalFiles(paths []string) (string, error) {
 	if len(paths) == 0 {
 		return "", fmt.Errorf("请选择节点文件")
@@ -396,23 +377,16 @@ func (a *App) startRun(request runengine.StartRequest, paths []string) (string, 
 		base = &checkpoint
 	}
 	input := runengine.RunInput{LocalFiles: localFiles, Sources: a.store.Sources(), Retained: retained, Pinned: pins, Plan: runengine.RunPlan{StartStage: stage, Base: base, Network: networkSnapshot, Save: a.store.SaveCheckpoint, ContinueBandwidth: request.ContinueBandwidth}}
-	id, err := a.manager.Start(a.appContext(), a.engine, settings, input, func(progress model.RunProgress) {
-		if a.taskbarProgress != nil {
-			a.taskbarProgress(taskbarProgressFor(progress))
-		}
-		if a.desktop != nil {
-			a.desktop.Event.Emit("run:progress", progress)
-		}
-	}, func(summary model.RunSummary) {
+	id, err := a.manager.Start(a.appContext(), a.engine, settings, input, nil, func(summary model.RunSummary) {
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		defer func() { a.runPending = false }()
-		_ = a.store.AddHistory(summary)
-		if a.desktop != nil {
-			a.desktop.Event.Emit("run:complete", summary)
-		}
-		if summary.State == "completed" && !a.restarting {
+		err := a.store.AddHistory(summary)
+		if err == nil && summary.State == "completed" && !a.restarting {
 			_ = a.queue.Enqueue(a.appContext(), summary, a.store.PublishSettings(), "all")
+		}
+		a.runPending = false
+		a.mu.Unlock()
+		if a.onComplete != nil {
+			a.onComplete(summary, err)
 		}
 	})
 	if err == nil {
@@ -454,8 +428,8 @@ func (a *App) CancelRunWithResults(keepResults bool) bool {
 
 func (a *App) handlePublishUpdate(update publish.Update) {
 	_ = a.store.UpdatePublication(update.RunID, update.Result)
-	if a.desktop != nil {
-		a.desktop.Event.Emit("publish:progress", update)
+	if a.onPublication != nil {
+		a.onPublication()
 	}
 }
 

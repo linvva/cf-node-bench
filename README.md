@@ -12,51 +12,39 @@
 
 ## 项目简介
 
-CF Node Bench 是面向 Windows、macOS 和 Linux 的 Cloudflare 节点测速工具，在本机完成连通性检测、HTTP 请求和真实下载测速，并根据测量结果筛选、评分和排序。
+CF Node Bench 是面向 Windows、macOS 和 Linux 的 Cloudflare 节点测速工具。应用在本机检测连通性和 HTTP 请求延迟，测量实际下载带宽，再按结果筛选和评分。
 
-- **两种测速模式**：普通 TCP/HTTPS 与基于 QUIC 的 H3 测速，支持 IPv4 节点和 H3 域名入口。
-- **多种节点来源**：HTTP 数据源、本地 CSV / TXT / JSON 文件，以及文件拖入。
-- **灵活保留结果**：支持节点固化、上轮结果复检、阶段重测，以及取消时保留完整通过的节点。
-- **统一结果分发**：支持复制、导出，以及发布到 Cloudflare DNS、GitHub 仓库、Gist 和 Telegram。
-- **应用更新**：从 GitHub Release 检查新版本，下载并校验签名后重启安装。
+- 支持 TCP / HTTPS 和 HTTP/3 两种测速模式。两种模式均支持 IPv4，HTTP/3 还支持域名入口。
+- 节点可从在线数据源读取，也可选择或拖入本地 CSV、TXT 和 JSON 文件。
+- 带宽测试可暂停和继续。也可复检上轮节点，从指定阶段重测，或固定希望持续复检的节点。
+- 优选结果支持筛选、排序、复制和 CSV 导出，可发布到 Cloudflare DNS、GitHub 仓库、Gist 和 Telegram。
+- 应用可从 GitHub Release 检查和下载新版本，验证更新签名后重启安装。
 
-## 截图
+## 界面预览
 
-![CF Node Bench 测速工作台](docs/images/workbench.png)
+![Windows 上的 CF Node Bench 测速工作台，显示优选结果表和固定节点](docs/images/测速工作台.png)
 
-*界面示例使用演示数据。*
+*截图来自当前源码构建的 Windows 原生界面，使用演示数据。*
 
 ## 如何使用
 
-1. 从 [Releases](https://github.com/linvva/cf-node-bench/releases) 选择适合系统和 CPU 架构的文件：Windows、Linux 直接运行可执行文件，macOS 解压后打开应用。Linux 首次运行需添加执行权限，具体步骤见[使用指南](docs/usage.md)。
-2. 启用 HTTP 数据源，或在工作台选择、拖入本地节点文件。
-3. 选择普通或 H3 模式，按需调整设置，点击“开始测速”。
-4. 查看结果，复制或导出所需节点；需要持续保留的节点可“固化”，需要分发时在“发布”页配置目标。
+1. 根据系统和 CPU 架构下载对应文件。Linux 首次运行需添加执行权限，macOS 解压后打开应用。[下载页面](https://github.com/linvva/cf-node-bench/releases) · [安装步骤](docs/usage.md#下载与运行)
+2. 在「测速设置」的「常用」页选择协议并设置带宽门槛和保留数量，然后点击「保存测速设置」。
+3. 在「节点测速」点「开始在线测速」，也可以点「选择本地文件」或将文件拖入窗口。在线测速使用「在线数据源」中已启用的源。
+4. 在「优选结果」筛选或排序，再复制或导出节点。点表格最右侧的图钉可固定节点。
 
 安装要求、节点格式、测速规则和发布配置见[使用指南](docs/usage.md)。Telegram 专属中继见[部署说明](deploy/telegram-relay/README.md)。
 
-## 项目技术栈
-
-| 用途 | 技术 |
-| --- | --- |
-| 桌面应用与后端 | Go、Wails 3 |
-| QUIC 与 HTTP/3 | quic-go |
-| 前端应用 | React、TypeScript、Vite |
-| 界面与样式 | HeroUI、Tailwind CSS |
-| 图表与图标 | Apache ECharts、Lucide |
-| 工程与测试 | pnpm、Vitest、Playwright、Go testing |
-
 ## 开发说明
 
-准备 Go、Node.js、pnpm、Wails 3 CLI 及平台依赖后，在仓库根目录运行：
+桌面应用使用 Go、MyGo 和 quic-go。Windows 发行包使用 MyGo 原生界面。
 
 ```bash
-pnpm install --frozen-lockfile
-wails3 task dev
+go run -tags mygo_nowebview .
 ```
 
-仅预览前端可运行 `pnpm dev`。环境配置、测试和构建命令见[开发指南](docs/development.md)，依赖要求以仓库中的配置与锁文件为准。
+构建、测试和签名更新流程见 [开发指南](docs/development.md)。
 
 ---
 
-项目思路参考 [xinyitang3/cfnb](https://github.com/xinyitang3/cfnb)。项目遵循 [GNU GPL 许可](LICENSE)，第三方资源许可可在应用“设置”中离线查看，源码中的[相关声明](frontend/public/THIRD_PARTY_NOTICES.md)也可查阅。
+项目思路参考 [xinyitang3/cfnb](https://github.com/xinyitang3/cfnb)。项目遵循 [GNU GPL 许可](LICENSE)，应用内可离线查看许可证。第三方数据许可见 [相关声明](internal/region/第三方许可.md)。
