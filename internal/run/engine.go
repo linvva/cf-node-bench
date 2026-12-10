@@ -365,7 +365,9 @@ func (p stagePipeline) tcp(candidates []model.Candidate) []model.ProbeResult {
 	p.progress.startProbe("tcp", len(candidates), p.settings.ConnectionProbeCount)
 	started := time.Now()
 	results := parallel(p.ctx, candidates, p.settings.ConnectionConcurrency, func(ctx context.Context, candidate model.Candidate) model.ProbeResult {
-		return model.ProbeResult{Candidate: candidate, Pinned: p.pinned[candidate.Key()], TCP: p.dependencies.TCP.Probe(ctx, candidate, p.settings.ConnectionProbeCount, func() { p.progress.attempt("tcp") })}
+		result := model.ProbeResult{Candidate: candidate, Pinned: p.pinned[candidate.Key()]}
+		result.TCP = p.measureSamples(ctx, StageTCP, result, p.settings.ConnectionProbeCount, p.settings.ConnectionMinSuccessRate, p.dependencies.TCP, model.FailureTCP)
+		return result
 	}, func(result model.ProbeResult) {
 		p.progress.skipAttempts("tcp", result.TCP.Skipped)
 		passed := result.TCP.SuccessRate >= p.settings.ConnectionMinSuccessRate
@@ -382,7 +384,7 @@ func (p stagePipeline) https(candidates []model.ProbeResult) []model.ProbeResult
 	p.progress.startProbe("https", len(candidates), p.settings.HTTPProbeCount)
 	started := time.Now()
 	results := parallel(p.ctx, candidates, p.settings.HTTPConcurrency, func(ctx context.Context, result model.ProbeResult) model.ProbeResult {
-		result.HTTPS = p.dependencies.HTTPS.Probe(ctx, result.Candidate, p.settings.HTTPProbeCount, func() { p.progress.attempt("https") })
+		result.HTTPS = p.measureSamples(ctx, StageHTTPS, result, p.settings.HTTPProbeCount, p.settings.HTTPMinSuccessRate, p.dependencies.HTTPS, model.FailureTLS)
 		return result
 	}, func(result model.ProbeResult) {
 		p.progress.skipAttempts("https", result.HTTPS.Skipped)
@@ -404,7 +406,7 @@ func (p stagePipeline) retained(candidates []model.ProbeResult) []model.ProbeRes
 	p.progress.startProbe("retained", len(candidates), 1)
 	started := time.Now()
 	results := parallel(p.ctx, candidates, p.settings.HTTPConcurrency, func(ctx context.Context, result model.ProbeResult) model.ProbeResult {
-		result.HTTPS = p.dependencies.HTTPS.Probe(ctx, result.Candidate, 1, func() { p.progress.attempt("retained") })
+		result.HTTPS = p.measureSamples(ctx, "retained", result, 1, p.settings.HTTPMinSuccessRate, p.dependencies.HTTPS, model.FailureTLS)
 		return result
 	}, func(result model.ProbeResult) {
 		passed := result.HTTPS.SuccessRate >= p.settings.HTTPMinSuccessRate
@@ -435,24 +437,27 @@ func (p stagePipeline) bandwidth(retainedResults, freshResults []model.ProbeResu
 			attempts = 1
 		}
 		p.progress.extendProbe(StageBandwidth, 1, attempts)
+		test := p.bandwidthNodeTest(StageBandwidth, result.Candidate)
+		test.Connection, test.Request = result.TCP, result.HTTPS
 		if reused {
+			test.Reused = true
 			result.Bandwidth = cached
+			test.Bandwidth, test.Failures = cached, bandwidthTestFailures(cached)
+			p.progress.finishNodeTest(0, test, bandwidthPassed(result), false)
 			p.progress.recordCompletedResult(result, p.settings)
 		} else {
-			result.Bandwidth = p.dependencies.Bandwidth.Probe(ctx, result.Candidate)
+			id := p.progress.startNodeTest(test)
+			result.Bandwidth = p.dependencies.Bandwidth.Probe(p.progress.observeDownload(ctx, id), result.Candidate)
 			completed := ctx.Err() == nil
+			p.progress.finishNodeTest(id, model.NodeTest{Bandwidth: result.Bandwidth, Failures: bandwidthTestFailures(result.Bandwidth)}, bandwidthPassed(result), !completed)
 			p.progress.attempt(StageBandwidth)
 			if completed {
 				p.download.record(key, result.Bandwidth, true)
 				p.progress.recordCompletedResult(result, p.settings)
 			}
 		}
-		failures := map[model.FailureReason]int{}
-		if result.Bandwidth.Failure != "" {
-			failures[result.Bandwidth.Failure] = 1
-		}
 		passed := bandwidthPassed(result)
-		p.progress.advance("bandwidth", passed, failures)
+		p.progress.advance(StageBandwidth, passed, bandwidthTestFailures(result.Bandwidth))
 		return result
 	}
 	results := parallel(p.ctx, retainedResults, p.settings.BandwidthConcurrency, probe, nil)
@@ -726,6 +731,7 @@ func prepareRetained(items []model.ProbeResult, fresh []model.Candidate, setting
 		}
 		result.HTTPS = model.ProbeStats{}
 		result.Bandwidth = model.BandwidthStats{}
+		result.RetestedAt = time.Time{}
 		result.Score = 0
 		result.Parts = model.ScoreParts{}
 		result.Status = ""
@@ -773,6 +779,7 @@ type progressTracker struct {
 	stageStarts      map[string]time.Time
 	stageBase        map[string]model.StageProgress
 	stageUpdates     map[string]int
+	nodeTests        nodeTests
 	stop             chan struct{}
 	done             chan struct{}
 	stopOnce         sync.Once
@@ -1041,6 +1048,7 @@ func (p *progressTracker) send() {
 	}
 	copyValue := p.value
 	copyValue.Stages = p.copyStages()
+	copyValue.NodeTests = p.nodeTests.snapshot(time.Now())
 	copyValue.Failures = map[model.FailureReason]int{}
 	for k, v := range p.value.Failures {
 		copyValue.Failures[k] = v
@@ -1067,11 +1075,12 @@ func (p *progressTracker) summary(started time.Time, results []model.ProbeResult
 	localFiles := p.value.LocalFiles
 	check, stages := p.value.DownloadCheck, p.copyStages()
 	checkpointWarning := p.value.CheckpointWarning
+	nodeTests := p.nodeTests.snapshot(time.Now())
 	failures := map[model.FailureReason]int{}
 	for k, v := range p.value.Failures {
 		failures[k] = v
 	}
 	p.mu.Unlock()
 	p.send()
-	return model.RunSummary{DownloadCheck: check, Stages: stages, LocalFiles: localFiles, RunID: runID, StartedAt: started, FinishedAt: time.Now(), State: state, PartialResults: state == "cancelled" && len(results) > 0, Results: results, Failures: failures, CheckpointWarning: checkpointWarning}
+	return model.RunSummary{NodeTests: nodeTests, DownloadCheck: check, Stages: stages, LocalFiles: localFiles, RunID: runID, StartedAt: started, FinishedAt: time.Now(), State: state, PartialResults: state == "cancelled" && len(results) > 0, Results: results, Failures: failures, CheckpointWarning: checkpointWarning}
 }

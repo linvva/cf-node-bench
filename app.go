@@ -54,14 +54,7 @@ type App struct {
 }
 
 func NewApp(store *storage.Store) *App {
-	settings := store.Settings()
-	app := &App{store: store, publish: publish.NewService(), engine: runengine.Engine{Dependencies: runengine.Dependencies{
-		Fetcher: newTrackingFetcher(store, settings),
-		TCP:     probe.TCPProber{Timeout: settings.ConnectTimeout()},
-		HTTPS:   probe.HTTPSProber{ConnectTimeout: settings.ConnectTimeout(), RequestTimeout: settings.RequestTimeout()},
-		Bandwidth: probe.BandwidthProber{ConnectTimeout: settings.ConnectTimeout(), TotalTimeout: settings.BandwidthTimeout(), MaxBytes: settings.MaxDownloadBytes, URL: settings.BandwidthTestURL,
-			Threshold: probe.BandwidthThreshold{MinMbps: settings.MinBandwidthMbps, LineMbps: settings.LineBandwidthMbps}},
-	}}}
+	app := &App{store: store, publish: publish.NewService()}
 	app.queue = publish.NewCoordinator(app.publish, app.handlePublishUpdate)
 	return app
 }
@@ -239,6 +232,65 @@ func (a *App) StartLocalFiles(paths []string) (string, error) {
 	return a.startRun(runengine.StartRequest{StartStage: runengine.StageSource}, paths)
 }
 
+func (a *App) RetestNode(ctx context.Context, runID, candidateKey string, onStage func(string)) error {
+	a.mu.Lock()
+	if a.restarting {
+		a.mu.Unlock()
+		return fmt.Errorf("应用正在重启以完成更新")
+	}
+	if a.runPending || a.manager.Current() != "" {
+		a.mu.Unlock()
+		return runengine.ErrAlreadyRunning
+	}
+	summary, ok := a.store.HistoryByID(runID)
+	if !ok {
+		a.mu.Unlock()
+		return fmt.Errorf("未找到测速历史")
+	}
+	var candidate model.Candidate
+	for _, result := range summary.Results {
+		if result.Candidate.Key() == candidateKey {
+			candidate = result.Candidate
+			break
+		}
+	}
+	if candidate.Address() == "" {
+		a.mu.Unlock()
+		return fmt.Errorf("未找到测速节点")
+	}
+	settings := a.store.Settings()
+	settings.RequireH3 = summary.Mode == model.ModeH3
+	if settings.RequireH3 && summary.WorkerHost != "" {
+		settings.VerificationHost = summary.WorkerHost
+	}
+	engine := a.measurementEngine(settings)
+	a.runPending = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.runPending = false
+		a.mu.Unlock()
+	}()
+
+	result, err := engine.RetestNode(ctx, settings, candidate, onStage)
+	if err != nil {
+		return err
+	}
+	return a.store.UpdateNodeMeasurements(ctx, runID, result, time.Now())
+}
+
+func (a *App) measurementEngine(settings config.Settings) runengine.Engine {
+	engine := a.engine
+	engine.Dependencies.TCP = probe.TCPProber{Timeout: settings.ConnectTimeout(), MinSuccessRate: settings.ConnectionMinSuccessRate}
+	engine.Dependencies.HTTPS = probe.HTTPSProber{ConnectTimeout: settings.ConnectTimeout(), RequestTimeout: settings.RequestTimeout(), MinSuccessRate: settings.HTTPMinSuccessRate}
+	bandwidthThreshold := probe.BandwidthThreshold{MinMbps: settings.MinBandwidthMbps, LineMbps: settings.LineBandwidthMbps}
+	engine.Dependencies.Bandwidth = probe.BandwidthProber{ConnectTimeout: settings.ConnectTimeout(), TotalTimeout: settings.BandwidthTimeout(), MaxBytes: settings.MaxDownloadBytes, URL: settings.BandwidthTestURL, Threshold: bandwidthThreshold}
+	engine.Dependencies.QUIC = probe.QUICProber{Timeout: settings.ConnectTimeout(), WorkerHost: settings.EffectiveVerificationHost(), MinSuccessRate: settings.ConnectionMinSuccessRate}
+	engine.Dependencies.HTTP3 = probe.HTTP3Prober{ConnectTimeout: settings.ConnectTimeout(), RequestTimeout: settings.RequestTimeout(), WorkerHost: settings.EffectiveVerificationHost(), MinSuccessRate: settings.HTTPMinSuccessRate}
+	engine.Dependencies.H3Bandwidth = probe.H3BandwidthProber{ConnectTimeout: settings.ConnectTimeout(), TotalTimeout: settings.BandwidthTimeout(), MaxBytes: settings.MaxDownloadBytes, URL: settings.EffectiveBandwidthTestURL(), Threshold: bandwidthThreshold}
+	return engine
+}
+
 func downloadCheckProbe(settings config.Settings) runengine.BandwidthProbe {
 	budget := min(settings.BandwidthTimeout(), 3*time.Second)
 	if settings.RequireH3 {
@@ -310,15 +362,9 @@ func (a *App) startRun(request runengine.StartRequest, paths []string) (string, 
 		}
 		localFiles = &parsed
 	}
-	a.engine.Dependencies.Fetcher = newTrackingFetcher(a.store, settings)
-	a.engine.Dependencies.DownloadCheck = downloadCheckProbe(settings)
-	a.engine.Dependencies.TCP = probe.TCPProber{Timeout: settings.ConnectTimeout(), MinSuccessRate: settings.ConnectionMinSuccessRate}
-	a.engine.Dependencies.HTTPS = probe.HTTPSProber{ConnectTimeout: settings.ConnectTimeout(), RequestTimeout: settings.RequestTimeout(), MinSuccessRate: settings.HTTPMinSuccessRate}
-	bandwidthThreshold := probe.BandwidthThreshold{MinMbps: settings.MinBandwidthMbps, LineMbps: settings.LineBandwidthMbps}
-	a.engine.Dependencies.Bandwidth = probe.BandwidthProber{ConnectTimeout: settings.ConnectTimeout(), TotalTimeout: settings.BandwidthTimeout(), MaxBytes: settings.MaxDownloadBytes, URL: settings.BandwidthTestURL, Threshold: bandwidthThreshold}
-	a.engine.Dependencies.QUIC = probe.QUICProber{Timeout: settings.ConnectTimeout(), WorkerHost: settings.EffectiveVerificationHost(), MinSuccessRate: settings.ConnectionMinSuccessRate}
-	a.engine.Dependencies.HTTP3 = probe.HTTP3Prober{ConnectTimeout: settings.ConnectTimeout(), RequestTimeout: settings.RequestTimeout(), WorkerHost: settings.EffectiveVerificationHost(), MinSuccessRate: settings.HTTPMinSuccessRate}
-	a.engine.Dependencies.H3Bandwidth = probe.H3BandwidthProber{ConnectTimeout: settings.ConnectTimeout(), TotalTimeout: settings.BandwidthTimeout(), MaxBytes: settings.MaxDownloadBytes, URL: settings.EffectiveBandwidthTestURL(), Threshold: bandwidthThreshold}
+	engine := a.measurementEngine(settings)
+	engine.Dependencies.Fetcher = newTrackingFetcher(a.store, settings)
+	engine.Dependencies.DownloadCheck = downloadCheckProbe(settings)
 	stage := request.StartStage
 	if stage == "" {
 		stage = runengine.StageSource
@@ -377,7 +423,7 @@ func (a *App) startRun(request runengine.StartRequest, paths []string) (string, 
 		base = &checkpoint
 	}
 	input := runengine.RunInput{LocalFiles: localFiles, Sources: a.store.Sources(), Retained: retained, Pinned: pins, Plan: runengine.RunPlan{StartStage: stage, Base: base, Network: networkSnapshot, Save: a.store.SaveCheckpoint, ContinueBandwidth: request.ContinueBandwidth}}
-	id, err := a.manager.Start(a.appContext(), a.engine, settings, input, nil, func(summary model.RunSummary) {
+	id, err := a.manager.Start(a.appContext(), engine, settings, input, nil, func(summary model.RunSummary) {
 		a.mu.Lock()
 		err := a.store.AddHistory(summary)
 		if err == nil && summary.State == "completed" && !a.restarting {

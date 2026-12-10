@@ -117,6 +117,11 @@ func TestBandwidthProgressContinuesWithoutRepeatingMeasurements(t *testing.T) {
 				if first.State != "cancelled" || !first.BandwidthSaved || len(first.Results) != 0 || saved.Download == nil || len(saved.Download.Measurements) != 1 {
 					t.Fatalf("first stop should save one failed measurement: summary=%+v", first)
 				}
+				if !slices.ContainsFunc(first.NodeTests, func(test model.NodeTest) bool {
+					return test.Stage == StageBandwidth && test.Candidate.Key() == candidates[1].Key() && test.State == model.NodeTestInterrupted
+				}) {
+					t.Fatal("the node in flight at pause should be shown as unfinished")
+				}
 				option := DownloadResumeInfo(saved, settings, input.Plan.Network, input.Sources, nil, time.Now())
 				if option == nil || !option.Available || option.Input != 1 {
 					t.Fatalf("unexpected continuation: %+v", option)
@@ -141,6 +146,11 @@ func TestBandwidthProgressContinuesWithoutRepeatingMeasurements(t *testing.T) {
 				for _, candidate := range candidates[:3] {
 					if calls.calls[candidate.Key()] != 0 || http.calls[candidate.Key()] != 1 {
 						t.Fatalf("the completed HTTP and bandwidth work was repeated: HTTP=%v downloads=%v", http.calls, calls.calls)
+					}
+					if !slices.ContainsFunc(final.NodeTests, func(test model.NodeTest) bool {
+						return test.Stage == StageBandwidth && test.Candidate.Key() == candidate.Key() && test.Reused && test.StartedAt.IsZero()
+					}) {
+						t.Fatalf("missing reused bandwidth record for %s", candidate.Key())
 					}
 				}
 			})

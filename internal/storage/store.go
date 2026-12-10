@@ -2,10 +2,12 @@ package storage
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -346,6 +348,38 @@ func (s *Store) HistoryByID(runID string) (model.RunSummary, bool) {
 		}
 	}
 	return model.RunSummary{}, false
+}
+
+func (s *Store) UpdateNodeMeasurements(ctx context.Context, runID string, measured model.ProbeResult, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i := range s.data.History {
+		run := &s.data.History[i]
+		if run.RunID != runID {
+			continue
+		}
+		previous := run.Results
+		for j, original := range previous {
+			if original.Candidate.Key() != measured.Candidate.Key() {
+				continue
+			}
+			measured.Candidate, measured.Mode, measured.Pinned = original.Candidate, original.Mode, original.Pinned
+			measured.Score, measured.Parts = original.Score, original.Parts
+			measured.RetestedAt = at
+			run.Results = slices.Clone(previous)
+			run.Results[j] = measured
+			if err := s.persistLocked(); err != nil {
+				run.Results = previous
+				return err
+			}
+			return nil
+		}
+		return errors.New("未找到测速节点")
+	}
+	return errors.New("未找到测速历史")
 }
 
 func (s *Store) UpdatePublication(runID string, result model.PublicationResult) error {

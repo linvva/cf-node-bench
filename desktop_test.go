@@ -2,9 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/linvva/cf-node-bench/internal/model"
@@ -193,12 +198,298 @@ func TestDesktopStagePickerShowsAvailabilityBeforeStarting(t *testing.T) {
 	if _, ok := view.Find("网络接口或本机 IPv4 已变化"); !ok {
 		t.Fatal("missing warning before reranking")
 	}
+	before, _ := view.AccessByRole(ui.RoleDialog, "选择重测起点")
+	view.Resize(1600, 1000)
+	after, _ := view.AccessByRole(ui.RoleDialog, "选择重测起点")
+	if after.Bounds.W < before.Bounds.W+500 || after.Bounds.H < before.Bounds.H+250 {
+		t.Fatalf("stage picker did not resize with the window: before=%+v after=%+v", before.Bounds, after.Bounds)
+	}
+	checkButton("重新排序", false)
 	view.Key(0, ui.KeyEscape)
 	if _, ok := view.AccessByRole(ui.RoleDialog, "选择重测起点"); ok {
 		t.Fatal("Escape did not close the stage picker")
 	}
 	if d.busy.Peek() || a.manager.Current() != "" {
 		t.Fatal("selecting a stage started a run without confirmation")
+	}
+}
+
+func TestDesktopRunDetailsDistinguishesReusedStages(t *testing.T) {
+	a := testApp(t)
+	start := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if err := a.store.AddHistory(model.RunSummary{
+		RunID: "details", State: "completed", LocalFiles: true,
+		StartedAt: start, FinishedAt: start.Add(42 * time.Second),
+		Stages: []model.StageProgress{
+			{Name: "filter", State: "reused", Passed: 124, Failed: 3, DurationMS: 9900},
+			{Name: "bandwidth", State: "completed", Passed: 12, Failed: 4, DurationMS: 40200},
+		},
+		DownloadCheck: &model.DownloadCheck{Host: "speed.example.org", Sampled: 5, Passed: 4},
+		Failures:      map[model.FailureReason]int{model.FailureBandwidthBelowMin: 4},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view := ui.NewTester(newDesktop(a).view, 880, 620)
+	defer view.Close()
+	if err := view.Click("本轮详情…"); err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"42.0 秒", "124", "沿用上轮", "40.2 秒", "4 / 5 通过", "低于带宽门槛"} {
+		if _, ok := view.Find(label); !ok {
+			t.Errorf("missing run details value %q", label)
+		}
+	}
+	if _, ok := view.Find("9.9 秒"); ok {
+		t.Error("the reused stage displayed its historical duration as current")
+	}
+	view.Key(0, ui.KeyEscape)
+	if _, ok := view.AccessByRole(ui.RoleDialog, "测速看板"); ok {
+		t.Error("Escape did not close the run details dialog")
+	}
+}
+
+func TestDesktopDashboardKeepsSelectionFromLiveToFinished(t *testing.T) {
+	d := newDesktop(testApp(t))
+	now := time.Now()
+	node := model.Candidate{AddressType: model.AddressDomain, Host: "edge.example.org", Port: 443}
+	alias := model.Candidate{AddressType: model.AddressDomain, Host: "alias.example.org", Port: 443}
+	download := model.NodeTest{
+		Stage: "bandwidth", State: model.NodeTestRunning, StartedAt: now,
+		Candidate: model.Candidate{IP: "203.0.113.21", Port: 443},
+		Nodes:     []model.NodeTestTarget{{Candidate: node, EndpointCount: 1}, {Candidate: alias, EndpointCount: 1}}, MaxBytes: 20 << 20, MinMbps: 100,
+	}
+	d.busy.Set(true)
+	prog := model.RunProgress{
+		RunID: "live", StartedAt: now, Mode: model.ModeH3, State: "running",
+		Stages:    []model.StageProgress{{Name: "bandwidth", State: "running", Queue: &model.StageQueue{Passed: 12, Target: 60, Pending: 18}}},
+		NodeTests: []model.NodeTest{download},
+	}
+	d.progress.Set(&prog)
+	view := ui.NewTester(d.view, 880, 620)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(label string) {
+		t.Helper()
+		if _, ok := view.Find(label); !ok {
+			t.Fatalf("missing %q among %q", label, view.Texts())
+		}
+	}
+
+	click("打开测速看板")
+	expect("在测端点 1 · 本批待测新节点 18 · 可用结果 0")
+	click("edge.example.org:443")
+	expect("端点 203.0.113.21:443")
+	expect("共用端点 · 2 个节点复用")
+	expectInspectionDialog(t, view, "测速看板", 880, 620)
+	view.Resize(1600, 1000)
+	expectInspectionDialog(t, view, "测速看板", 1600, 1000)
+	expect("端点 203.0.113.21:443")
+
+	speed := 36.5
+	download.Bandwidth.Bytes, download.RecentMbps = 8<<20, &speed
+	update := prog
+	update.NodeTests = []model.NodeTest{download}
+	d.progress.Set(&update)
+	view.Frame()
+	expect("已下载 8.0 / 20.0 MiB")
+	expect("近 1 秒 36.5 Mbps")
+
+	download.State, download.FinishedAt = model.NodeTestFailed, now.Add(time.Second)
+	download.Bandwidth.Failure = model.FailureBandwidthBelowMin
+	download.Failures = map[model.FailureReason]int{model.FailureBandwidthBelowMin: 1}
+	summary := model.RunSummary{
+		RunID: "live", StartedAt: now, FinishedAt: download.FinishedAt, Mode: model.ModeH3, State: "completed",
+		NodeTests: []model.NodeTest{download}, Failures: download.Failures,
+	}
+	if err := d.app.store.AddHistory(summary); err != nil {
+		t.Fatal(err)
+	}
+	d.refresh()
+	d.busy.Set(false)
+	d.progress.Set(nil)
+	view.Frame()
+	expect("已完成 · HTTP/3 · 在线数据源 · " + now.Local().Format("2006-01-02 15:04"))
+	expect("端点 203.0.113.21:443")
+	expect("低于带宽门槛")
+	click("阶段与诊断")
+	click("低于带宽门槛")
+	expect("失败原因 · 低于带宽门槛")
+	expect("edge.example.org:443")
+}
+
+func TestDesktopHistoryAndNodeDetailsFillResizedWindow(t *testing.T) {
+	a := testApp(t)
+	now := time.Now()
+	candidate := model.Candidate{AddressType: model.AddressDomain, Host: "edge.example.org", Port: 443}
+	endpoints := make([]model.EndpointResult, 15)
+	for i := range endpoints {
+		endpoints[i].IP = fmt.Sprintf("203.0.113.%d", 21+i)
+	}
+	if err := a.store.AddHistory(model.RunSummary{
+		RunID: "history", State: "completed", Mode: model.ModeH3, StartedAt: now, FinishedAt: now.Add(time.Second),
+		Results: []model.ProbeResult{{
+			Candidate: candidate, Status: "qualified", Endpoints: endpoints,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := ui.NewTester(newDesktop(a).view, 880, 620)
+	defer view.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	click("测速历史…")
+	expectInspectionDialog(t, view, "测速历史", 880, 620)
+	view.Resize(1600, 1000)
+	expectInspectionDialog(t, view, "测速历史", 1600, 1000)
+	click("查看所选")
+	if _, ok := view.AccessByRole(ui.RoleDialog, "测速历史"); ok {
+		t.Fatal("history was not dismissed when opening the selected run")
+	}
+	expectInspectionDialog(t, view, "测速看板", 1600, 1000)
+	click("入选节点")
+	click(candidate.Key())
+	view.Key(0, ui.KeyEnter)
+	expectInspectionDialog(t, view, "节点详情", 1600, 1000)
+	if last, ok := view.AccessNamed("203.0.113.35"); !ok || last.Offscreen {
+		t.Fatal("the expanded endpoint table should show all 15 rows")
+	}
+	view.Resize(880, 620)
+	expectInspectionDialog(t, view, "节点详情", 880, 620)
+	if _, ok := view.Find("203.0.113.21"); !ok {
+		t.Fatal("node's endpoint is missing")
+	}
+	if last, ok := view.AccessNamed("203.0.113.35"); ok && !last.Offscreen {
+		t.Fatal("the smaller endpoint table should only show rows that fit")
+	}
+	view.Key(0, ui.KeyEscape)
+	expectInspectionDialog(t, view, "测速看板", 880, 620)
+	view.Key(0, ui.KeyEscape)
+	click("应用与更新")
+	click("许可证…")
+	expectInspectionDialog(t, view, "许可证", 880, 620)
+	view.Resize(1600, 1000)
+	expectInspectionDialog(t, view, "许可证", 1600, 1000)
+}
+
+func expectInspectionDialog(t *testing.T, view *ui.Tester, title string, width, height float32) {
+	t.Helper()
+	dialog, ok := view.AccessByRole(ui.RoleDialog, title)
+	if !ok || dialog.Bounds.W < width-80 || dialog.Bounds.H < height-80 ||
+		dialog.Bounds.W >= width || dialog.Bounds.H >= height {
+		t.Fatalf("%s should fill the window within its margins (%g × %g): %+v", title, width, height, dialog.Bounds)
+	}
+}
+
+type desktopRetestResolver struct {
+	queries chan string
+	fail    chan struct{}
+}
+
+func (r desktopRetestResolver) LookupNetIP(ctx context.Context, _, host string) ([]netip.Addr, error) {
+	r.queries <- host
+	select {
+	case <-r.fail:
+		return nil, errors.New("no address")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestDesktopRetestsSelectedResultAndKeepsItOnFailureOrCancel(t *testing.T) {
+	a := testApp(t)
+	a.ctx = t.Context()
+	resolver := desktopRetestResolver{queries: make(chan string, 2), fail: make(chan struct{}, 1)}
+	a.engine.Dependencies.Resolver = resolver
+	candidate := model.Candidate{AddressType: model.AddressDomain, Host: "selected.example.org", Port: 443}
+	other := model.Candidate{AddressType: model.AddressDomain, Host: "other.example.org", Port: 443}
+	if err := a.store.AddHistory(model.RunSummary{
+		RunID: "retest", Mode: model.ModeH3, State: "completed", Results: []model.ProbeResult{
+			{Candidate: candidate, Score: 90, Bandwidth: model.BandwidthStats{Mbps: 80}},
+			{Candidate: other, Score: 70, Bandwidth: model.BandwidthStats{Mbps: 65}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := newDesktop(a)
+	view := ui.NewTester(d.view, 880, 620)
+	defer view.Close()
+	posted := make(chan func(), 8)
+	d.post = func(fn func()) { posted <- fn }
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkRetestButton := func(disabled bool) {
+		t.Helper()
+		button, ok := view.AccessByRole(ui.RoleButton, "重测选中节点")
+		if !ok || button.Offscreen || button.Disabled != disabled {
+			t.Fatalf("unexpected retest action: %+v", button)
+		}
+	}
+	nextPost := func() {
+		t.Helper()
+		select {
+		case action := <-posted:
+			action()
+			view.Frame()
+		case <-time.After(time.Second):
+			t.Fatal("the retest did not update the UI")
+		}
+	}
+	startSelected := func() {
+		t.Helper()
+		checkRetestButton(true)
+		click(candidate.Key())
+		checkRetestButton(false)
+		click("重测选中节点")
+		select {
+		case host := <-resolver.queries:
+			if host != candidate.Host {
+				t.Fatalf("retested %s, want %s", host, candidate.Host)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("historical H3 result did not start with DNS")
+		}
+		nextPost()
+		checkRetestButton(true)
+		if _, err := a.StartRun(runengine.StartRequest{}); !errors.Is(err, runengine.ErrAlreadyRunning) {
+			t.Fatalf("full run started while retest was active: %v", err)
+		}
+	}
+
+	startSelected()
+	click("取消重测")
+	nextPost()
+	if _, ok := view.Find(candidate.Key() + " · 重测已取消"); !ok {
+		t.Fatal("missing cancellation message")
+	}
+	checkRetestButton(false)
+
+	click("本轮详情…")
+	click("入选节点")
+	startSelected()
+	resolver.fail <- struct{}{}
+	nextPost()
+	if _, ok := view.Find(candidate.Key() + " · 域名解析未通过 · 域名解析失败 1 · 保留上次测量"); !ok {
+		t.Fatal("missing failed stage and reason")
+	}
+	summary, _ := a.store.HistoryByID("retest")
+	if len(a.store.History()) != 1 || len(summary.Results) != 2 ||
+		summary.Results[0].Bandwidth.Mbps != 80 || summary.Results[1].Bandwidth.Mbps != 65 || !summary.Results[0].RetestedAt.IsZero() {
+		t.Fatal("the cancelled or failed retest replaced saved results")
 	}
 }
 

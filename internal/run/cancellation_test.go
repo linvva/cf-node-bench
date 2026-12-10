@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -94,6 +95,11 @@ func TestManagerCancellationKeepsOnlyCompletedResults(t *testing.T) {
 				}
 				if summary.State != "cancelled" || summary.PartialResults != keep || maxAvailable != 3 {
 					t.Fatalf("unexpected cancellation: summary=%+v available=%d", summary, maxAvailable)
+				}
+				if !slices.ContainsFunc(summary.NodeTests, func(test model.NodeTest) bool {
+					return test.Stage == StageBandwidth && test.Candidate.Key() == candidates[2].Key() && test.State == model.NodeTestInterrupted
+				}) {
+					t.Fatal("cancelled download was missing from dashboard records")
 				}
 				if summary.BandwidthSaved || last.Download != nil {
 					t.Fatal("cancellation must clear the resumable bandwidth measurements")

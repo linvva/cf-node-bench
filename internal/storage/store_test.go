@@ -2,9 +2,12 @@ package storage
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,6 +17,59 @@ import (
 	runengine "github.com/linvva/cf-node-bench/internal/run"
 	"github.com/linvva/cf-node-bench/internal/source"
 )
+
+func TestRetestUpdatesOnlySelectedHistoricalResult(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := model.ProbeResult{
+		Candidate: model.Candidate{IP: "192.0.2.1", Port: 443, Country: "JP"},
+		Mode:      model.ModeTCPHTTPS, Pinned: true, Score: 77, Parts: model.ScoreParts{Bandwidth: 60}, Status: "qualified",
+		Bandwidth: model.BandwidthStats{Mbps: 67},
+	}
+	other := model.ProbeResult{Candidate: model.Candidate{IP: "192.0.2.2", Port: 443}, Mode: model.ModeTCPHTTPS, Score: 70}
+	for _, summary := range []model.RunSummary{
+		{RunID: "historical", State: "completed", Results: []model.ProbeResult{first, other}},
+		{RunID: "current", State: "completed", Results: []model.ProbeResult{first}},
+	} {
+		if err := store.AddHistory(summary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := store.HistoryByID("historical")
+	measured := model.ProbeResult{
+		Candidate: first.Candidate, Status: "qualified",
+		TCP: model.ProbeStats{P95MS: 15}, HTTPS: model.ProbeStats{AverageMS: 21}, Bandwidth: model.BandwidthStats{Mbps: 124},
+	}
+	at := time.Now().UTC()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := store.UpdateNodeMeasurements(cancelled, "historical", measured, at); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retest write = %v", err)
+	}
+	if err := store.UpdateNodeMeasurements(t.Context(), "historical", measured, at); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before.Results[0], first) {
+		t.Fatal("updating the result mutated a previously read history snapshot")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical, _ := reopened.HistoryByID("historical")
+	current, _ := reopened.HistoryByID("current")
+	updated := historical.Results[0]
+	if updated.Candidate != first.Candidate || !updated.Pinned || updated.Score != first.Score || updated.Parts != first.Parts ||
+		updated.TCP.P95MS != 15 || updated.HTTPS.AverageMS != 21 || updated.Bandwidth.Mbps != 124 || !updated.RetestedAt.Equal(at) {
+		t.Fatalf("unexpected persisted result: %+v", updated)
+	}
+	if !reflect.DeepEqual(historical.Results[1], other) || !reflect.DeepEqual(current.Results[0], first) || reopened.CurrentResultID() != "current" {
+		t.Fatal("retesting a historical node changed a different row or the current run")
+	}
+}
 
 func TestBandwidthThresholdPersistsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.json")

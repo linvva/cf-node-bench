@@ -128,46 +128,47 @@ func (d *desktop) resultsView() {
 }
 
 func (d *desktop) openHistory() {
-	history := d.data.Peek().History
+	d.historyOpen.Set(true)
+}
+
+func (d *desktop) historyDialog(dialog ui.Element) {
+	history := func() []model.RunSummary { return d.data.Get().History }
 	selection := ui.NewSignal(d.historyID.Peek())
-	var window *mygo.Window
-	window = mygo.NewWindow(mygo.WindowOptions{
-		Title: "测速历史", Width: 660, Height: 480, Parent: d.window,
-		Content: ui.View(func() {
-			ui.Current().SetTheme(ui.LightTheme().WithAccent(accent))
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(18), s.Gap(10)).Children(func() {
-				open := func(id string) {
-					d.post(func() { d.historyID.Set(id) })
-				}
-				columns := []ui.TableColumn{
-					{Title: "时间", Width: 152}, {Title: "协议", Width: 126},
-					{Title: "状态"}, {Title: "节点数", Width: 76, Align: s.End},
-				}
-				table := ui.Table(history, func(run model.RunSummary) string { return run.RunID }, columns, func(run model.RunSummary, col int) {
-					values := []string{run.FinishedAt.Local().Format("2006-01-02 15:04"), modeName(run.Mode == model.ModeH3), runStatus(run), strconv.Itoa(len(run.Results))}
-					ui.Text(values[col]).Style(s.TextColor(ink), s.FontFeatures("tnum"))
-				}).Select(selection).OnActivate(func(run model.RunSummary) { open(run.RunID); window.Close() })
-				styleTable(table, len(columns)-1).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-				ui.Row().Style(s.Justify(s.End)).Children(func() {
-					ui.Button("查看所选").Style(mainButton).Disabled(func() bool { return selection.Get() == "" }).OnClick(func() {
-						open(selection.Peek())
-						window.Close()
-					})
-				})
-			})
-		}),
+	open := func(id string) {
+		d.historyID.Set(id)
+		d.historyOpen.Set(false)
+		d.runDetails()
+	}
+	dialog.Label("测速历史").Style(inspectionDialog).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text("测速历史").Style(pageTitle, s.FontSize(25), s.Grow(1))
+			ui.Button("查看所选").Style(mainButton).Disabled(func() bool {
+				return !slices.ContainsFunc(history(), func(run model.RunSummary) bool { return run.RunID == selection.Get() })
+			}).OnClick(func() { open(selection.Peek()) })
+			ui.Button("关闭").Style(button).OnClick(func() { d.historyOpen.Set(false) })
+		})
+		columns := []ui.TableColumn{
+			{Title: "时间", MinWidth: 152}, {Title: "协议", MinWidth: 126},
+			{Title: "状态", MinWidth: 174}, {Title: "节点数", Width: 84, Align: s.End},
+		}
+		table := ui.Table(history, func(run model.RunSummary) string { return run.RunID }, columns, func(run model.RunSummary, col int) {
+			values := []string{run.FinishedAt.Local().Format("2006-01-02 15:04"), modeName(run.Mode == model.ModeH3), runStatus(run), strconv.Itoa(len(run.Results))}
+			ui.Text(values[col]).Style(s.TextColor(ink), s.FontFeatures("tnum"), s.SingleLine(true)).TooltipTruncated()
+		}).Select(selection).OnActivate(func(run model.RunSummary) { open(run.RunID) })
+		styleTable(table, len(columns)-1).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	})
-	window.Focus()
 }
 
 func runStatus(run model.RunSummary) string {
 	switch {
+	case run.State == "running":
+		return "进行中"
 	case run.State == "completed":
 		return "已完成"
+	case run.BandwidthSaved:
+		return "已暂停 · 已保存带宽进度"
 	case run.PartialResults:
 		return "已取消 · 部分结果"
-	case run.BandwidthSaved:
-		return "已保存带宽进度"
 	case run.State == "cancelled":
 		return "已取消"
 	default:
@@ -217,6 +218,12 @@ func (d *desktop) resultTable() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.TextInput(query).Placeholder("筛选地址或地区").Label("筛选地址或地区").Style(s.Width(216), s.Height(34), s.Background(canvas), s.BorderColor(line))
 			ui.Spacer()
+			d.retestButton(func() string { return run.RunID }, func() string {
+				if row, ok := selected(); ok {
+					return row.Candidate.Key()
+				}
+				return ""
+			})
 			ui.Button(func() string {
 				if _, ok := selected(); ok {
 					return "复制所选"
@@ -231,7 +238,7 @@ func (d *desktop) resultTable() {
 			{Title: connection, ID: "connection", Width: 112, Align: s.End, Sortable: true},
 			{Title: request, ID: "request", Width: 134, Align: s.End, Sortable: true},
 			{Title: "带宽 · Mbps", ID: "bandwidth", Width: 122, Align: s.End, Sortable: true},
-			{Title: "评分", ID: "score", Width: 88, Align: s.End, Sortable: true},
+			{Title: "本轮评分", ID: "score", Width: 88, Align: s.End, Sortable: true},
 			{Title: "固定", Width: 52, Align: s.Center, Fixed: true},
 		}
 		table := ui.Table(rows, func(row model.ProbeResult) string { return row.Candidate.Key() }, columns, func(row model.ProbeResult, col int) {
@@ -392,6 +399,9 @@ func resultScore(row model.ProbeResult) string {
 	if row.Status == "failed_gate" {
 		return "未通过"
 	}
+	if !row.RetestedAt.IsZero() && row.Score == 0 && row.Parts == (model.ScoreParts{}) {
+		return "—"
+	}
 	return fmt.Sprintf("%.1f", row.Score)
 }
 
@@ -410,46 +420,51 @@ func latency(ms float64, count int) string {
 }
 
 func (d *desktop) nodeDetails(row model.ProbeResult) {
-	connection, request := resultStats(row)
-	lines := []string{
-		fmt.Sprintf("%s · %s", region.Label(row.Candidate.Country), modeName(row.Mode == model.ModeH3)),
-		fmt.Sprintf("连接成功率 %.0f%% · P95 %s", connection.SuccessRate*100, latency(connection.P95MS, connection.Successes)),
-		fmt.Sprintf("请求成功率 %.0f%% · 平均 %s", request.SuccessRate*100, latency(request.AverageMS, request.Successes)),
-		fmt.Sprintf("带宽 %s · 综合评分 %s", resultBandwidth(row), resultScore(row)),
-	}
-	if failure := failureDescription(row.Bandwidth.Failure); failure != "" {
-		lines = append(lines, failure)
-	}
-	for _, endpoint := range row.Endpoints {
-		lines = append(lines, fmt.Sprintf("%s · QUIC P95 %s · HTTP/3 平均 %s · %.1f Mbps",
-			endpoint.IP, latency(endpoint.QUIC.P95MS, endpoint.QUIC.Successes),
-			latency(endpoint.HTTP3.AverageMS, endpoint.HTTP3.Successes), endpoint.Bandwidth.Mbps))
-	}
-	d.showDetail(row.Candidate.Key(), strings.Join(lines, "\n"))
+	d.nodeInspector.Set(&row)
 }
 
-func (d *desktop) runDetails() {
-	run := d.history()
-	lines := []string{modeName(run.Mode == model.ModeH3), runStatus(run)}
-	for _, stage := range run.Stages {
-		lines = append(lines, fmt.Sprintf("%s · 通过 %d · 未通过 %d · %s",
-			stageName(stage.Name), stage.Passed, stage.Failed, (time.Duration(stage.DurationMS)*time.Millisecond).Round(time.Millisecond)))
-	}
-	if run.DownloadCheck != nil {
-		check := run.DownloadCheck
-		lines = append(lines, fmt.Sprintf("下载地址 %s · %d / %d 通过", check.Host, check.Passed, check.Sampled))
-	}
-	if failures := failureCounts(run.Failures); failures != "" {
-		lines = append(lines, failures)
-	}
-	if run.CheckpointWarning != "" {
-		lines = append(lines, run.CheckpointWarning)
-	}
-	d.showDetail("测速详情", strings.Join(lines, "\n"))
-}
-
-func (d *desktop) showDetail(title, detail string) {
-	d.message(mygo.MessageOptions{Title: title, Message: title, Detail: detail, Buttons: []string{"关闭"}}, nil)
+func (d *desktop) nodeDetailsDialog(row *model.ProbeResult, dialog ui.Element) {
+	connection, request := resultStats(*row)
+	dialog.Label("节点详情").Style(inspectionDialog).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+				ui.Text(row.Candidate.Key()).Style(pageTitle, s.FontSize(25))
+				ui.Text(region.Label(row.Candidate.Country) + " · " + modeName(row.Mode == model.ModeH3)).Style(quiet)
+				if !row.RetestedAt.IsZero() {
+					ui.Text("最近重测 " + row.RetestedAt.Local().Format("2006-01-02 15:04:05")).Style(quiet)
+				}
+			})
+			ui.Button("关闭").Style(button).OnClick(func() { d.nodeInspector.Set(nil) })
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			detailMetric(fmt.Sprintf("连接 P95 · 成功率 %.0f%%", connection.SuccessRate*100),
+				func() string { return latency(connection.P95MS, connection.Successes) }, canvas)
+			detailMetric(fmt.Sprintf("请求平均延迟 · 成功率 %.0f%%", request.SuccessRate*100),
+				func() string { return latency(request.AverageMS, request.Successes) }, canvas)
+			detailMetric("带宽", func() string { return resultBandwidth(*row) }, tint)
+			detailMetric("本轮筛选评分", func() string { return resultScore(*row) }, canvas)
+		})
+		if failure := failureDescription(row.Bandwidth.Failure); failure != "" {
+			ui.Text(failure).Style(quiet)
+		}
+		if len(row.Endpoints) == 0 {
+			return
+		}
+		ui.Text("端点测量").Style(sectionTitle)
+		columns := []ui.TableColumn{
+			{Title: "IP 地址", MinWidth: 136},
+			{Title: "QUIC P95", MinWidth: 108, Align: s.End},
+			{Title: "HTTP/3 平均延迟", MinWidth: 136, Align: s.End},
+			{Title: "带宽", MinWidth: 108, Align: s.End},
+		}
+		table := ui.Table(row.Endpoints, func(endpoint model.EndpointResult) string { return endpoint.IP }, columns,
+			func(endpoint model.EndpointResult, col int) {
+				values := []string{endpoint.IP, latency(endpoint.QUIC.P95MS, endpoint.QUIC.Successes),
+					latency(endpoint.HTTP3.AverageMS, endpoint.HTTP3.Successes), fmt.Sprintf("%.1f Mbps", endpoint.Bandwidth.Mbps)}
+				ui.Text(values[col]).Style(s.TextColor(ink), s.FontFeatures("tnum"), s.SingleLine(true)).TooltipTruncated()
+			})
+		styleTable(table, len(columns)-1).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+	})
 }
 
 func failureCounts(failures map[model.FailureReason]int) string {
@@ -465,6 +480,26 @@ func failureCounts(failures map[model.FailureReason]int) string {
 
 func failureDescription(reason model.FailureReason) string {
 	switch reason {
+	case model.FailureInvalidIP:
+		return "地址格式无效"
+	case model.FailureInvalidPort:
+		return "端口无效"
+	case model.FailureInvalidTag:
+		return "节点标签无效"
+	case model.FailureDNS:
+		return "域名解析失败"
+	case model.FailureTCP:
+		return "TCP 连接失败"
+	case model.FailureTLS:
+		return "TLS 握手失败"
+	case model.FailureCancelled:
+		return "已取消的请求"
+	case model.FailureDownload:
+		return "下载失败"
+	case model.FailureQUIC:
+		return "QUIC 握手失败"
+	case model.FailureProtocol:
+		return "协议不符"
 	case model.FailureTLSHandshakeTimeout:
 		return "TLS 握手超时"
 	case model.FailureQUICHandshakeTimeout:

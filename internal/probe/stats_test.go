@@ -176,6 +176,49 @@ func TestBandwidthCancellationStopsRead(t *testing.T) {
 	}
 }
 
+func TestBandwidthReportsBytesDuringHTTPSAndHTTP3Downloads(t *testing.T) {
+	for _, name := range []string{"https", "http3"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const host = "download.example.test"
+			const size = 128 * 1024
+			started := make(chan struct{})
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				select {
+				case <-started:
+				case <-r.Context().Done():
+					return
+				}
+				time.Sleep(250 * time.Millisecond)
+				_, _ = w.Write(make([]byte, size))
+			})
+			var got []int64
+			ctx := WithObserver(t.Context(), Observer{Download: func(_ time.Time, bytes int64, _ float64) {
+				if len(got) == 0 {
+					close(started)
+				}
+				got = append(got, bytes)
+			}})
+			target := "https://" + host + "/test"
+			var stats model.BandwidthStats
+			if name == "http3" {
+				candidate, roots, _ := h3TestServer(t, []string{host}, handler)
+				stats = (H3BandwidthProber{ConnectTimeout: time.Second, TotalTimeout: 2 * time.Second, MaxBytes: size, RootCAs: roots, URL: target}).Probe(ctx, candidate)
+			} else {
+				server, roots := speedServerForHosts(t, []string{host}, handler)
+				defer server.Close()
+				candidate := candidateFor(t, server.Listener.Addr())
+				stats = (BandwidthProber{ConnectTimeout: time.Second, TotalTimeout: 2 * time.Second, MaxBytes: size, RootCAs: roots, URL: target}).Probe(ctx, candidate)
+			}
+			if stats.Failure != "" || stats.Bytes != size || len(got) < 2 || got[0] != 0 || got[len(got)-1] <= 0 {
+				t.Fatalf("expected live byte counts and a complete download: updates=%v stats=%+v", got, stats)
+			}
+		})
+	}
+}
+
 func TestBandwidthThresholdOptimisticBound(t *testing.T) {
 	threshold := BandwidthThreshold{MinMbps: 8, LineMbps: 16}
 	for _, tc := range []struct {

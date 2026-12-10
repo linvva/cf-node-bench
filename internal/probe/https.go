@@ -29,6 +29,7 @@ type HTTPSProber struct {
 }
 
 func (p HTTPSProber) Probe(ctx context.Context, candidate model.Candidate, attempts int, onAttempt func()) model.ProbeStats {
+	report := observation(ctx).Latency
 	samples := make([]float64, 0, attempts)
 	failures := map[model.FailureReason]int{}
 	client := p.client(candidate)
@@ -51,7 +52,11 @@ func (p HTTPSProber) Probe(ctx context.Context, candidate model.Candidate, attem
 			} else if _, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 256*1024)); readErr != nil {
 				failures[classify(attemptCtx, readErr)]++
 			} else {
-				samples = append(samples, float64(time.Since(started).Microseconds())/1000)
+				ms := milliseconds(time.Since(started))
+				samples = append(samples, ms)
+				if report != nil {
+					report(ms)
+				}
 			}
 			_ = resp.Body.Close()
 		}
@@ -148,12 +153,13 @@ func (p BandwidthProber) Probe(ctx context.Context, candidate model.Candidate) m
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return model.BandwidthStats{Failure: model.FailureHTTPStatus}
 	}
-	bytesRead, err := p.Threshold.read(testCtx, resp.Body, started, p.MaxBytes)
-	duration := time.Since(started)
-	stats := model.BandwidthStats{Bytes: bytesRead, DurationMS: float64(duration.Microseconds()) / 1000}
+	var firstByteMS float64
 	if !firstByte.IsZero() {
-		stats.TTFBMS = float64(firstByte.Sub(started).Microseconds()) / 1000
+		firstByteMS = milliseconds(firstByte.Sub(started))
 	}
+	bytesRead, err := p.Threshold.read(testCtx, observeBody(ctx, resp.Body, firstByteMS), started, p.MaxBytes)
+	duration := time.Since(started)
+	stats := model.BandwidthStats{Bytes: bytesRead, DurationMS: milliseconds(duration), TTFBMS: firstByteMS}
 	if duration > 0 {
 		stats.Mbps = float64(bytesRead*8) / duration.Seconds() / 1_000_000
 	}

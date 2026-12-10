@@ -36,6 +36,8 @@ type h3Measurement struct {
 	done      chan struct{}
 	endpoint  model.EndpointResult
 	completed bool // Bandwidth probe returned before cancellation.
+	testID    uint64
+	nodes     []model.NodeTestTarget // Callers awaiting a slot, guarded by the stage cache.
 }
 
 func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, input RunInput, resumeLegacyQuick bool, emit func(model.RunProgress)) model.RunSummary {
@@ -43,6 +45,7 @@ func (e Engine) runH3(ctx context.Context, id string, settings config.Settings, 
 	progress := newProgress(id, started, emit)
 	progress.mu.Lock()
 	progress.value.Mode = model.ModeH3
+	progress.value.WorkerHost = settings.EffectiveVerificationHost()
 	progress.mu.Unlock()
 	p := h3Pipeline{stagePipeline: stagePipeline{ctx: ctx, dependencies: e.Dependencies, settings: settings, progress: progress, pinned: pinnedKeys(input.Pinned)}, cache: map[string]*h3StageCache{}, retained: map[string]bool{}}
 	stage := input.Plan.StartStage
@@ -265,10 +268,14 @@ func (p *h3Pipeline) resolve(candidates []model.Candidate) []model.ProbeResult {
 			break
 		}
 		var resolution resolved
+		test := model.NodeTest{Stage: "dns", Candidate: c}
+		var testID uint64
 		if c.AddressType == model.AddressDomain {
 			var ok bool
 			resolution, ok = cache[c.Host]
+			test.Reused = ok
 			if !ok {
+				testID = p.progress.startNodeTest(test)
 				dnsCtx, cancel := context.WithTimeout(p.ctx, p.settings.RequestTimeout())
 				resolution.addresses, resolution.err = resolver.LookupNetIP(dnsCtx, "ip4", c.Host)
 				cancel()
@@ -286,6 +293,7 @@ func (p *h3Pipeline) resolve(candidates []model.Candidate) []model.ProbeResult {
 			if address.Is4() && !seen[address.String()] {
 				seen[address.String()] = true
 				group.Endpoints = append(group.Endpoints, model.EndpointResult{IP: address.String()})
+				test.ResolvedIPs = append(test.ResolvedIPs, address.String())
 			}
 		}
 		passed := resolution.err == nil && len(group.Endpoints) > 0
@@ -299,6 +307,8 @@ func (p *h3Pipeline) resolve(candidates []model.Candidate) []model.ProbeResult {
 				groups = append(groups, group)
 			}
 		}
+		test.Failures = failure
+		p.progress.finishNodeTest(testID, test, passed, testID != 0 && p.ctx.Err() != nil)
 		p.progress.advance("dns", passed, failure)
 	}
 	if p.ctx.Err() == nil {
@@ -363,6 +373,7 @@ func (p *h3Pipeline) probeBatch(stage string, groups []model.ProbeResult) []mode
 	type endpointLocation struct{ group, endpoint int }
 	output := cloneH3Results(groups)
 	locations := map[string][]endpointLocation{}
+	nodes := map[string][]model.NodeTestTarget{}
 	pending := make([]int, len(output))
 	incomplete := make([]bool, len(output))
 	complete := func(r *model.ProbeResult, completed bool) {
@@ -404,27 +415,62 @@ func (p *h3Pipeline) probeBatch(stage string, groups []model.ProbeResult) []mode
 		for j, ep := range r.Endpoints {
 			key := (model.Candidate{IP: ep.IP, Port: r.Candidate.Port}).Key()
 			locations[key] = append(locations[key], endpointLocation{i, j})
+			nodes[key] = append(nodes[key], model.NodeTestTarget{Candidate: r.Candidate, EndpointCount: len(r.Endpoints)})
 		}
 	}
 	var aggregationMu sync.Mutex
 	parallel(p.ctx, todo, concurrency, func(ctx context.Context, c model.Candidate) measurement {
+		key := c.Key()
+		location := locations[key][0]
+		prior := groups[location.group].Endpoints[location.endpoint]
+		test := p.endpointNodeTest(stage, c, prior, attempts)
+		test.Nodes = nodes[key]
 		cache.mu.Lock()
-		if cached, ok := cache.results[c.Key()]; ok {
+		if cached, ok := cache.results[key]; ok {
+			var linked bool
+			select {
+			case <-cached.done:
+				linked = p.progress.linkNodeTest(cached.testID, test.Nodes)
+			default:
+				if cached.testID != 0 {
+					linked = p.progress.linkNodeTest(cached.testID, test.Nodes)
+				} else {
+					cached.nodes = append(slices.Clip(cached.nodes), test.Nodes...)
+					linked = true
+				}
+			}
 			cache.mu.Unlock()
 			<-cached.done
-			return measurement{c.Key(), cached.endpoint, cached.completed}
+			if !linked && ctx.Err() == nil {
+				test.Reused = true
+				p.finishEndpointTest(0, test, cached.endpoint, false)
+			}
+			return measurement{key, cached.endpoint, cached.completed}
 		}
-		cached := &h3Measurement{done: make(chan struct{})}
-		cache.results[c.Key()] = cached
+		cached := &h3Measurement{done: make(chan struct{}), nodes: test.Nodes}
+		cache.results[key] = cached
 		cache.mu.Unlock()
 		defer close(cached.done)
+		startTest := func(reused bool, endpoint model.EndpointResult) uint64 {
+			cache.mu.Lock()
+			defer cache.mu.Unlock()
+			test.Nodes, test.Reused = cached.nodes, reused
+			cached.nodes = nil
+			if reused {
+				cached.testID = p.finishEndpointTest(0, test, endpoint, false)
+			} else {
+				cached.testID = p.progress.startNodeTest(test)
+			}
+			return cached.testID
+		}
 		ep := model.EndpointResult{IP: c.IP}
 		if stage == StageBandwidth {
 			if p.download != nil {
-				if stats, ok := p.download.measured(c.Key()); ok {
+				if stats, ok := p.download.measured(key); ok {
 					ep.Bandwidth = stats
 					cached.endpoint, cached.completed = ep, true
-					return measurement{c.Key(), ep, true}
+					startTest(true, ep)
+					return measurement{key, ep, true}
 				}
 			}
 			p.progress.planAttempts(stage, attempts)
@@ -434,29 +480,34 @@ func (p *h3Pipeline) probeBatch(stage string, groups []model.ProbeResult) []mode
 			defer func() { <-cache.slots }()
 		case <-ctx.Done():
 			cached.endpoint = ep
-			return measurement{key: c.Key(), endpoint: ep}
+			return measurement{key: key, endpoint: ep}
 		}
-		onAttempt := func() { p.progress.attempt(stage) }
+		id := startTest(false, ep)
 		switch stage {
 		case StageQUIC:
-			ep.QUIC = p.dependencies.QUIC.Probe(ctx, c, attempts, onAttempt)
+			observed, onAttempt := p.progress.observeSamples(ctx, stage, id)
+			ep.QUIC = p.dependencies.QUIC.Probe(observed, c, attempts, onAttempt)
+			p.finishEndpointTest(id, test, ep, ctx.Err() != nil)
 			p.progress.skipAttempts(stage, ep.QUIC.Skipped)
 		case StageHTTP3:
-			ep.HTTP3 = p.dependencies.HTTP3.Probe(ctx, c, attempts, onAttempt)
+			observed, onAttempt := p.progress.observeSamples(ctx, stage, id)
+			ep.HTTP3 = p.dependencies.HTTP3.Probe(observed, c, attempts, onAttempt)
+			p.finishEndpointTest(id, test, ep, ctx.Err() != nil)
 			p.progress.skipAttempts(stage, ep.HTTP3.Skipped)
 		case StageBandwidth:
-			ep.Bandwidth = p.dependencies.H3Bandwidth.Probe(ctx, c)
+			ep.Bandwidth = p.dependencies.H3Bandwidth.Probe(p.progress.observeDownload(ctx, id), c)
 			cached.completed = ctx.Err() == nil
+			p.finishEndpointTest(id, test, ep, !cached.completed)
 			if cached.completed && p.download != nil {
-				p.download.record(c.Key(), ep.Bandwidth, false)
+				p.download.record(key, ep.Bandwidth, false)
 			}
-			onAttempt()
+			p.progress.attempt(stage)
 			p.progress.mu.Lock()
 			p.progress.value.DownloadedBytes += ep.Bandwidth.Bytes
 			p.progress.mu.Unlock()
 		}
 		cached.endpoint = ep
-		return measurement{c.Key(), ep, cached.completed}
+		return measurement{key, ep, cached.completed}
 	}, func(value measurement) {
 		aggregationMu.Lock()
 		defer aggregationMu.Unlock()

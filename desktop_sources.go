@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/linvva/cf-node-bench/internal/source"
@@ -175,27 +174,25 @@ func (d *desktop) updateView() {
 				}
 			})
 			ui.Button("打开 GitHub Releases ↗").Style(button).OnClick(d.openReleases)
-			ui.Button("许可证…").Style(button).OnClick(d.showLicenses)
+			ui.Button("许可证…").Style(button).OnClick(func() { d.licensesOpen.Set(true) })
 		})
 	})
 }
 
-func (d *desktop) showLicenses() {
-	mygo.NewWindow(mygo.WindowOptions{
-		Title: "许可证", Width: 750, Height: 580, Parent: d.window,
-		Content: ui.View(func() {
-			ui.Current().SetTheme(ui.LightTheme().WithAccent(accent))
-			tab := ui.NewSignal(0)
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10)).Children(func() {
-				ui.Tabs(tab, "GNU GPL", "Unicode CLDR")
-				ui.DynamicOn(tab.Get, func(index int) {
-					document := applicationLicense
-					if index == 1 {
-						document = unicodeLicense
-					}
-					ui.TextArea(ui.NewSignal(document)).ReadOnly(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-				})
-			})
-		}),
+func (d *desktop) licensesDialog(dialog ui.Element) {
+	tab := ui.NewSignal(0)
+	dialog.Label("许可证").Style(inspectionDialog).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text("许可证").Style(pageTitle, s.FontSize(25), s.Grow(1))
+			ui.Button("关闭").Style(button).OnClick(func() { d.licensesOpen.Set(false) })
+		})
+		ui.Tabs(tab, "GNU GPL", "Unicode CLDR")
+		ui.DynamicOn(tab.Get, func(index int) {
+			document := applicationLicense
+			if index == 1 {
+				document = unicodeLicense
+			}
+			ui.TextArea(ui.NewSignal(document)).ReadOnly(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+		})
 	})
 }

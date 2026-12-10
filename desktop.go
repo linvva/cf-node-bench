@@ -35,6 +35,8 @@ var (
 	quiet        = s.Of(s.FontSize(13), s.TextColor(muted))
 	panel        = s.Of(s.Width(s.Fill), s.Gap(14), s.Padding(20), s.Background(surface),
 		s.BorderWidth(1), s.BorderColor(line), s.Radius(12))
+	inspectionDialog = s.Of(s.Width(s.Percent(100)), s.Height(s.Percent(100)), s.MaxWidth(s.Fill),
+		s.Padding(20), s.Gap(12), s.Radius(14), s.Background(surface))
 	button = s.Of(s.Height(34), s.PaddingX(12), s.Radius(7), s.TextColor(ink), s.BorderColor(line),
 		s.Background(surface), s.Hover(s.Background(tint)), s.Pressed(s.Background(line)))
 	plainButton = s.Of(button, s.BorderWidth(0), s.Background(s.Transparent))
@@ -58,15 +60,20 @@ type desktop struct {
 	post       func(func())
 	dialogOpen bool
 
-	page        *ui.Signal[int]
-	data        *ui.Signal[*Bootstrap]
-	progress    *ui.Signal[*model.RunProgress]
-	update      *ui.Signal[UpdateState]
-	busy        *ui.Signal[bool]
-	stopping    *ui.Signal[string]
-	notice      *ui.Signal[string]
-	historyID   *ui.Signal[string]
-	stagePicker *ui.Signal[*runengine.ResumeInfo]
+	page          *ui.Signal[int]
+	data          *ui.Signal[*Bootstrap]
+	progress      *ui.Signal[*model.RunProgress]
+	update        *ui.Signal[UpdateState]
+	busy          *ui.Signal[bool]
+	stopping      *ui.Signal[string]
+	notice        *ui.Signal[string]
+	historyID     *ui.Signal[string]
+	historyOpen   *ui.Signal[bool]
+	stagePicker   *ui.Signal[*runengine.ResumeInfo]
+	runInspector  *ui.Signal[*runDashboardTarget]
+	nodeInspector *ui.Signal[*model.ProbeResult]
+	nodeRetest    *ui.Signal[*desktopNodeRetest]
+	licensesOpen  *ui.Signal[bool]
 
 	publicationChanged atomic.Bool
 }
@@ -78,7 +85,11 @@ func newDesktop(app *App) *desktop {
 		progress: ui.NewSignal(data.CurrentProgress), update: ui.NewSignal(UpdateState{}),
 		busy: ui.NewSignal(data.Current != ""), stopping: ui.NewSignal(""),
 		notice: ui.NewSignal(data.MigrationNotice), historyID: ui.NewSignal(data.CurrentResultRunID),
-		stagePicker: ui.NewSignal[*runengine.ResumeInfo](nil),
+		historyOpen: ui.NewSignal(false), licensesOpen: ui.NewSignal(false),
+		stagePicker:   ui.NewSignal[*runengine.ResumeInfo](nil),
+		runInspector:  ui.NewSignal[*runDashboardTarget](nil),
+		nodeInspector: ui.NewSignal[*model.ProbeResult](nil),
+		nodeRetest:    ui.NewSignal[*desktopNodeRetest](nil),
 	}
 }
 
@@ -93,11 +104,11 @@ func (d *desktop) open() {
 	})
 	d.app.onComplete = func(summary model.RunSummary, err error) {
 		d.post(func() {
+			d.refresh()
 			d.busy.Set(false)
 			d.stopping.Set("")
 			d.progress.Set(nil)
 			d.window.SetProgressBar(mygo.ProgressBar{})
-			d.refresh()
 			if d.data.Peek().CurrentResultRunID == summary.RunID {
 				d.historyID.Set(summary.RunID)
 			}
@@ -302,6 +313,10 @@ func (d *desktop) view() {
 		})
 	})
 	ui.DialogFor(d.stagePicker, d.stageDialog)
+	ui.Dialog(d.historyOpen, d.historyDialog)
+	ui.DialogFor(d.runInspector, d.runDetailsDialog)
+	ui.DialogFor(d.nodeInspector, d.nodeDetailsDialog)
+	ui.Dialog(d.licensesOpen, d.licensesDialog)
 }
 
 func (d *desktop) navigation() {
@@ -334,7 +349,12 @@ func (d *desktop) workbench() {
 	ui.Row().Style(s.Width(s.Fill), s.Shrink(0), s.MinHeight(194), s.Align(s.Stretch),
 		s.Padding(22, 24), s.Gap(24), s.Background(hero), s.Radius(14)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Center), s.Gap(10)).Children(func() {
-			ui.Show(d.busy, d.activeRun, d.idleRun)
+			ui.Show(d.busy, func() {
+				ui.Show(func() bool {
+					retest := d.nodeRetest.Get()
+					return retest != nil && retest.cancel != nil
+				}, d.activeNodeRetest, d.activeRun)
+			}, d.idleRun)
 		})
 		d.runProfile()
 	})
@@ -342,12 +362,25 @@ func (d *desktop) workbench() {
 }
 
 func (d *desktop) runProfile() {
+	retesting := func() bool {
+		retest := d.nodeRetest.Get()
+		return retest != nil && retest.cancel != nil
+	}
 	ui.Column().Style(s.Width(208), s.Shrink(0), s.Justify(s.Center), s.Gap(14),
 		s.Padding(14, 16), s.Background(heroPanel), s.Radius(9)).Children(func() {
 		ui.Column().Style(s.Gap(3)).Children(func() {
 			ui.Text("测速协议").Style(heroHint)
-			ui.Text(func() string { return modeName(d.data.Get().Settings.RequireH3) }).
-				Style(s.FontSize(19), s.FontWeight(s.Semibold), s.TextColor(heroText))
+			ui.Text(func() string {
+				data := d.data.Get()
+				if retesting() {
+					for _, summary := range data.History {
+						if summary.RunID == d.nodeRetest.Get().runID {
+							return modeName(summary.Mode == model.ModeH3)
+						}
+					}
+				}
+				return modeName(data.Settings.RequireH3)
+			}).Style(s.FontSize(19), s.FontWeight(s.Semibold), s.TextColor(heroText))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Gap(3)).Children(func() {
@@ -360,8 +393,18 @@ func (d *desktop) runProfile() {
 				}).Style(s.FontWeight(s.Semibold), s.TextColor(heroText), s.NoWrap(true))
 			})
 			ui.Column().Style(s.Gap(3)).Children(func() {
-				ui.Text("保留节点").Style(heroHint)
-				ui.Text(func() string { return fmt.Sprintf("%d 个", d.data.Get().Settings.FinalResultCount) }).
+				ui.Text(func() string {
+					if retesting() {
+						return "重测节点"
+					}
+					return "保留节点"
+				}).Style(heroHint)
+				ui.Text(func() string {
+					if retesting() {
+						return "1 个"
+					}
+					return fmt.Sprintf("%d 个", d.data.Get().Settings.FinalResultCount)
+				}).
 					Style(s.FontWeight(s.Semibold), s.TextColor(heroText))
 			})
 		})
@@ -422,6 +465,8 @@ func (d *desktop) activeRun() {
 			Style(s.Width(s.Fill), s.MaxWidth(440), s.Height(6), s.Background(s.Hex("#3d6555")), s.TextColor(s.Hex("#bde7b8")))
 	})
 	ui.Row().Style(s.PaddingTop(4), s.Gap(8)).Children(func() {
+		ui.Button("打开测速看板").Style(heroPrimary).
+			Disabled(func() bool { return d.progress.Get() == nil }).OnClick(d.openLiveDashboard)
 		ui.Show(func() bool { return stage().Name == runengine.StageBandwidth }, func() {
 			ui.Button("暂停").Style(heroSecondary).Disabled(func() bool { return d.stopping.Get() != "" }).OnClick(d.pause)
 		})
@@ -475,6 +520,8 @@ func stageName(stage string) string {
 		return "读取数据源"
 	case "filter":
 		return "筛选候选节点"
+	case "dns":
+		return "域名解析"
 	case "tcp":
 		return "TCP 连接探测"
 	case "https":

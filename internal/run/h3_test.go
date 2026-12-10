@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -103,6 +104,21 @@ func TestH3DomainAllAddressesAndSharedMeasurements(t *testing.T) {
 	for _, calls := range []map[string]int{quic.calls, http3.calls, band.calls} {
 		if len(calls) != 2 || calls["192.0.2.1:443"] != 1 || calls["192.0.2.2:443"] != 1 {
 			t.Fatalf("duplicated or lost probe: %+v", calls)
+		}
+	}
+	for _, stage := range []string{StageQUIC, StageHTTP3, StageBandwidth} {
+		var shared int
+		for _, test := range result.NodeTests {
+			if test.Stage == stage && test.Candidate.IP == "192.0.2.1" {
+				shared++
+				alias := model.NodeTestTarget{Candidate: candidates[1], EndpointCount: 1}
+				if len(test.Nodes) != 3 || !slices.Contains(test.Nodes, alias) || test.State != model.NodeTestPassed {
+					t.Fatalf("%s must link the measured endpoint to all candidates: %+v", stage, test)
+				}
+			}
+		}
+		if shared != 1 {
+			t.Fatalf("%s reported %d measurements for the shared endpoint", stage, shared)
 		}
 	}
 	for _, r := range result.Results {

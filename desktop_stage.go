@@ -15,15 +15,14 @@ func (d *desktop) stageDialog(info *runengine.ResumeInfo, panel ui.Element) {
 	})))
 	cancel := func() { d.stagePicker.Set(nil) }
 
-	panel.Label("选择重测起点").Style(s.Width(690), s.MaxWidth(s.Percent(94)), s.Height(430),
-		s.MaxHeight(s.Percent(92)), s.Padding(22, 24, 18), s.Gap(16), s.Radius(14),
-		s.Background(surface)).Children(func() {
+	panel.Label("选择重测起点").Style(inspectionDialog, s.Width(s.Percent(84)), s.Height(s.Percent(82)),
+		s.Padding(22, 24, 18), s.Gap(16)).Children(func() {
 		ui.Column().Style(s.Gap(5)).Children(func() {
 			ui.Text("选择重测起点").Style(pageTitle, s.FontSize(23))
 			ui.Text("起点之前已完成的阶段会沿用上轮数据。").Style(quiet)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Gap(14)).Children(func() {
-			ui.ScrollView().Style(s.Width(214), s.Shrink(0)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Percent(27)), s.MinWidth(214), s.MaxWidth(380), s.Shrink(0)).Children(func() {
 				ui.RadioGroup(func() {
 					for index, option := range info.Options {
 						stageChoice(selected, index, option)

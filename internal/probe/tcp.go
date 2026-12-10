@@ -15,6 +15,7 @@ type TCPProber struct {
 }
 
 func (p TCPProber) Probe(ctx context.Context, candidate model.Candidate, attempts int, onAttempt func()) model.ProbeStats {
+	report := observation(ctx).Latency
 	samples := make([]float64, 0, attempts)
 	failures := map[model.FailureReason]int{}
 	dialer := net.Dialer{Timeout: p.Timeout}
@@ -26,7 +27,11 @@ func (p TCPProber) Probe(ctx context.Context, candidate model.Candidate, attempt
 		if err != nil {
 			failures[classify(ctx, err)]++
 		} else {
-			samples = append(samples, float64(time.Since(started).Microseconds())/1000)
+			ms := milliseconds(time.Since(started))
+			samples = append(samples, ms)
+			if report != nil {
+				report(ms)
+			}
 			_ = conn.Close()
 		}
 		completed++

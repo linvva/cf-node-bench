@@ -27,6 +27,7 @@ type QUICProber struct {
 }
 
 func (p QUICProber) Probe(ctx context.Context, candidate model.Candidate, attempts int, onAttempt func()) model.ProbeStats {
+	report := observation(ctx).Latency
 	samples := make([]float64, 0, attempts)
 	failures := map[model.FailureReason]int{}
 	completed, skipped := 0, 0
@@ -47,7 +48,11 @@ func (p QUICProber) Probe(ctx context.Context, candidate model.Candidate, attemp
 		if err != nil {
 			failures[classifyH3(attemptCtx, err)]++
 		} else {
-			samples = append(samples, milliseconds(duration))
+			ms := milliseconds(duration)
+			samples = append(samples, ms)
+			if report != nil {
+				report(ms)
+			}
 		}
 		cancel()
 		completed++
@@ -74,6 +79,7 @@ type HTTP3Prober struct {
 }
 
 func (p HTTP3Prober) Probe(ctx context.Context, candidate model.Candidate, attempts int, onAttempt func()) model.ProbeStats {
+	report := observation(ctx).Latency
 	samples := make([]float64, 0, attempts)
 	failures := map[model.FailureReason]int{}
 	path := p.Path
@@ -88,7 +94,11 @@ func (p HTTP3Prober) Probe(ctx context.Context, candidate model.Candidate, attem
 		if failure != "" {
 			failures[failure]++
 		} else {
-			samples = append(samples, milliseconds(time.Since(started)))
+			ms := milliseconds(time.Since(started))
+			samples = append(samples, ms)
+			if report != nil {
+				report(ms)
+			}
 		}
 		cancel()
 		completed++
@@ -177,9 +187,10 @@ func (p H3BandwidthProber) Probe(ctx context.Context, candidate model.Candidate)
 	if failure := h3ResponseFailure(resp); failure != "" {
 		return model.BandwidthStats{Failure: failure}
 	}
-	bytesRead, readErr := p.Threshold.read(testCtx, resp.Body, started, p.MaxBytes)
+	firstByteMS := milliseconds(time.Duration(firstByte.Load()))
+	bytesRead, readErr := p.Threshold.read(testCtx, observeBody(ctx, resp.Body, firstByteMS), started, p.MaxBytes)
 	duration := time.Since(started)
-	stats := model.BandwidthStats{Bytes: bytesRead, DurationMS: milliseconds(duration), TTFBMS: milliseconds(time.Duration(firstByte.Load()))}
+	stats := model.BandwidthStats{Bytes: bytesRead, DurationMS: milliseconds(duration), TTFBMS: firstByteMS}
 	// The local deadline bounds the measurement, just like MaxBytes. A useful
 	// sample remains valid when that budget expires; cancellation and stream
 	// failures are still failures, even after receiving enough data.

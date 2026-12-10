@@ -129,6 +129,7 @@ type ProbeResult struct {
 	QUIC       ProbeStats       `json:"quic"`
 	HTTP3      ProbeStats       `json:"http3"`
 	ResolvedAt time.Time        `json:"resolvedAt,omitempty"`
+	RetestedAt time.Time        `json:"retestedAt,omitzero"`
 	Endpoints  []EndpointResult `json:"endpoints,omitempty"`
 	Candidate  Candidate        `json:"candidate"`
 	TCP        ProbeStats       `json:"tcp"`
@@ -144,6 +145,43 @@ type EndpointResult struct {
 	QUIC      ProbeStats     `json:"quic"`
 	HTTP3     ProbeStats     `json:"http3"`
 	Bandwidth BandwidthStats `json:"bandwidth"`
+}
+
+type NodeTestState string
+
+const (
+	NodeTestRunning     NodeTestState = "running"
+	NodeTestPassed      NodeTestState = "passed"
+	NodeTestFailed      NodeTestState = "failed"
+	NodeTestInterrupted NodeTestState = "interrupted"
+)
+
+type NodeTestTarget struct {
+	Candidate     Candidate
+	EndpointCount int
+}
+
+// NodeTest is a session-only measurement. An HTTP/3 endpoint can serve several logical nodes.
+type NodeTest struct {
+	ID           uint64
+	Stage        string
+	Candidate    Candidate
+	Nodes        []NodeTestTarget
+	ResolvedIPs  []string
+	State        NodeTestState
+	StartedAt    time.Time
+	FinishedAt   time.Time
+	Reused       bool
+	SampleTarget int
+	Stats        ProbeStats
+	Connection   ProbeStats
+	Request      ProbeStats
+	Bandwidth    BandwidthStats
+	RecentMbps   *float64
+	MaxBytes     int64
+	MinSuccess   float64
+	MinMbps      float64
+	Failures     map[FailureReason]int
 }
 
 type StageProgress struct {
@@ -173,7 +211,9 @@ type StageQueue struct {
 }
 
 type RunProgress struct {
+	NodeTests          []NodeTest            `json:"-"`
 	DownloadCheck      *DownloadCheck        `json:"downloadCheck,omitempty"`
+	WorkerHost         string                `json:"workerHost,omitempty"`
 	AvailableResults   int                   `json:"availableResults,omitempty"`
 	LocalFiles         bool                  `json:"localFiles,omitempty"`
 	Mode               Mode                  `json:"mode,omitempty"`
@@ -190,6 +230,7 @@ type RunProgress struct {
 }
 
 type RunSummary struct {
+	NodeTests          []NodeTest            `json:"-"`
 	BandwidthSaved     bool                  `json:"bandwidthSaved,omitempty"`
 	Quick              bool                  `json:"quick,omitempty"`
 	Stages             []StageProgress       `json:"stages,omitempty"`
